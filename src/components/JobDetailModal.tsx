@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { useWorkspace } from "@/context/WorkspaceContext";
 import {
   ALL_STAGES,
@@ -17,6 +18,7 @@ import {
   sanitizeHttpsUrl,
   stageLabel,
 } from "@/lib/jobService";
+import { classifyJobRole, roleAlignmentLabel } from "@/lib/roleClassifier";
 import type { ApplicationStage, FeedbackReason } from "@/types/career";
 
 export function JobDetailModal() {
@@ -101,6 +103,12 @@ export function JobDetailModal() {
   if (!job) return null;
 
   const band = getDecisionBand(job);
+  const roleInfo = classifyJobRole(job, state.profile);
+  const isProvisional =
+    job.score !== null &&
+    (job.profileRevision === null ||
+      job.profileRevision === undefined ||
+      job.quality !== "full");
   const safeExternalUrl = sanitizeHttpsUrl(job.url);
   const overdue = isFollowUpOverdue(job.followUp, localTodayIso);
   const dueToday = isFollowUpDueToday(job.followUp, localTodayIso);
@@ -175,6 +183,19 @@ export function JobDetailModal() {
             <span className={`status-badge badge-${band}`}>
               {decisionBandLabel(band, job.stale)}
             </span>
+            {roleInfo.profileConfigured && (
+              <span
+                className={`status-badge ${
+                  roleInfo.alignment === "target" || roleInfo.alignment === "adjacent"
+                    ? "badge-strong"
+                    : roleInfo.alignment === "uncertain"
+                    ? "badge-review"
+                    : "badge-ineligible"
+                }`}
+              >
+                {roleAlignmentLabel(roleInfo.alignment)}
+              </span>
+            )}
             <span className={`status-badge ${job.quality === "full" ? "badge-strong" : "badge-review"}`}>
               {qualityLabel(job.quality)}
             </span>
@@ -189,9 +210,11 @@ export function JobDetailModal() {
             >
               {eligibilityLabel(job.eligibility)}
             </span>
-            <span className="status-badge">
+            <span className={`status-badge ${isProvisional ? "badge-review" : ""}`}>
               {job.profileRevision
                 ? `Analyzed on Profile Rev ${job.profileRevision}`
+                : job.score !== null
+                ? "Provisional score (unversioned)"
                 : "No profile revision recorded"}
             </span>
           </div>
@@ -203,11 +226,23 @@ export function JobDetailModal() {
               </strong>
               <span className="small muted">{formatScoreMeta(job)} · Not hiring probability</span>
             </div>
+            <p className="small" style={{ color: "var(--ink)" }}>
+              <strong>Role alignment:</strong> {roleInfo.reason}
+            </p>
             <p className="assessment-note">
               {job.stale
                 ? `Profile is now revision ${state.profile.revision}. Re-analyze with Heca or confirm that this analysis was already run on Profile revision ${state.profile.revision}.`
                 : job.recommendation || "No external analysis imported yet."}
             </p>
+            {isProvisional && !job.profileRevision && (
+              <p className="small muted">
+                This score has no confirmed profile revision. For a verified reassessment, open{" "}
+                <Link href="/profile" onClick={closeJobDetail}>
+                  Career Profile &rarr; Copy for Heca
+                </Link>{" "}
+                or use Copy for Heca below.
+              </p>
+            )}
             {job.stale && job.score !== null && (
               <div className="badge-row" style={{ marginTop: 8 }}>
                 <button

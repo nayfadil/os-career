@@ -613,7 +613,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       const nextCohort = collectFrozenTopTen(
         prev.jobs,
         prev.trial.frozenTopTen,
-        prev.profile.revision
+        prev.profile
       );
       addedCount = nextCohort.length - prev.trial.frozenTopTen.length;
       if (addedCount === 0) return prev;

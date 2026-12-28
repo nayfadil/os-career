@@ -1,12 +1,14 @@
 import { compareJobsByRank, getDecisionBand } from "./jobService.ts";
+import { selectRecommendations } from "./roleClassifier.ts";
 import type {
+  CandidateProfile,
   FrozenRecommendation,
   JobOpportunity,
   JobQuality,
   ReviewTimeLog,
   TrialBatchRecord,
   TrialState,
-} from "../types/career";
+} from "../types/career.ts";
 
 export interface TrialMetricsSummary {
   frozenCount: number;
@@ -39,13 +41,14 @@ export interface TrialMetricsSummary {
 
 /**
  * Freezes up to the first 10 distinct ranked real recommendations before feedback.
- * Excludes mock/sample items, duplicates already in the cohort, already feedback-rated
- * roles, and confirmed ineligible roles. Never replaces previously frozen entries.
+ * When a CandidateProfile is supplied, uses the shared selectRecommendations selector
+ * so Radar Recommended and frozen cohort capture follow identical rules.
+ * Never rewrites or replaces previously frozen entries.
  */
 export function collectFrozenTopTen(
   jobs: JobOpportunity[],
   existingCohort: FrozenRecommendation[],
-  profileRevision: number,
+  profileOrRevision: CandidateProfile | number,
   nowIso = new Date().toISOString()
 ): FrozenRecommendation[] {
   if (existingCohort.length >= 10) {
@@ -53,17 +56,28 @@ export function collectFrozenTopTen(
   }
 
   const existingIds = new Set(existingCohort.map((item) => item.jobId));
+  const profileRevision =
+    typeof profileOrRevision === "number" ? profileOrRevision : profileOrRevision.revision;
 
-  const candidates = jobs
-    .filter(
-      (job) =>
-        !job.mock &&
-        !existingIds.has(job.id) &&
-        job.eligibility !== "ineligible" &&
-        job.feedback === "" &&
-        !["dismissed", "rejected", "withdrawn"].includes(job.stage)
-    )
-    .sort(compareJobsByRank);
+  let candidates: JobOpportunity[];
+  if (typeof profileOrRevision === "number") {
+    // Legacy numeric-revision fallback (no profile role filtering)
+    candidates = jobs
+      .filter(
+        (job) =>
+          !job.mock &&
+          !existingIds.has(job.id) &&
+          job.eligibility !== "ineligible" &&
+          job.feedback === "" &&
+          !["dismissed", "rejected", "withdrawn"].includes(job.stage)
+      )
+      .sort((a, b) => compareJobsByRank(a, b) || a.id.localeCompare(b.id));
+  } else {
+    const selection = selectRecommendations(jobs, profileOrRevision);
+    candidates = selection.recommended
+      .map((entry) => entry.job)
+      .filter((job) => !existingIds.has(job.id));
+  }
 
   const nextCohort = [...existingCohort];
   for (const job of candidates) {

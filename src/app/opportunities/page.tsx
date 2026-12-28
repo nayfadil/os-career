@@ -1,30 +1,59 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useWorkspace } from "@/context/WorkspaceContext";
 import {
   ALL_STAGES,
-  compareJobsByRank,
   decisionBandLabel,
   eligibilityLabel,
   formatScoreMeta,
-  getDecisionBand,
   qualityLabel,
   stageLabel,
 } from "@/lib/jobService";
+import {
+  exclusionReasonLabel,
+  roleAlignmentLabel,
+  selectRecommendations,
+} from "@/lib/roleClassifier";
+import type { ExclusionReasonKey, RoleAlignment } from "@/lib/roleClassifier";
 import { computeTrialMetrics } from "@/lib/trialMetrics";
 import type { DecisionBand } from "@/types/career";
+
+type RadarView = "recommended" | "all";
+
+const ROLE_BADGE_CLASS: Record<RoleAlignment, string> = {
+  target: "badge-strong",
+  adjacent: "badge-strong",
+  uncertain: "badge-review",
+  outside: "badge-ineligible",
+};
 
 export default function OpportunitiesPage() {
   const { state, openJobDetail, toggleShortlist, openAddModal, freezeTopTenCohort } =
     useWorkspace();
+  const [view, setView] = useState<RadarView>("recommended");
   const [query, setQuery] = useState("");
   const [stageFilter, setStageFilter] = useState("all");
   const [qualityFilter, setQualityFilter] = useState("all");
   const [bandFilter, setBandFilter] = useState<"all" | DecisionBand>("all");
   const [cohortFilter, setCohortFilter] = useState<"all" | "frozen" | "unrated">("all");
   const [sortBy, setSortBy] = useState<"rank" | "date">("rank");
+
+  // Support deep link from Overview ("/opportunities?cohort=unrated") without hiding frozen items
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("cohort") === "unrated") {
+      setView("all");
+      setCohortFilter("unrated");
+    }
+  }, []);
+
+  const selection = useMemo(
+    () => selectRecommendations(state.jobs, state.profile),
+    [state.jobs, state.profile]
+  );
 
   const frozenIds = useMemo(
     () => new Set(state.trial.frozenTopTen.map((item) => item.jobId)),
@@ -36,12 +65,14 @@ export default function OpportunitiesPage() {
     [state.jobs, state.trial]
   );
 
+  const sourceList = view === "recommended" ? selection.recommended : selection.allEvaluated;
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const list = state.jobs.filter((job) => {
+    const list = sourceList.filter(({ job, decisionBand }) => {
       if (stageFilter !== "all" && job.stage !== stageFilter) return false;
       if (qualityFilter !== "all" && job.quality !== qualityFilter) return false;
-      if (bandFilter !== "all" && getDecisionBand(job) !== bandFilter) return false;
+      if (bandFilter !== "all" && decisionBand !== bandFilter) return false;
       if (cohortFilter === "frozen" && !frozenIds.has(job.id)) return false;
       if (cohortFilter === "unrated" && (!frozenIds.has(job.id) || job.feedback !== "")) {
         return false;
@@ -55,12 +86,15 @@ export default function OpportunitiesPage() {
       return true;
     });
 
-    return list.sort((a, b) =>
-      sortBy === "date"
-        ? String(b.postedAt || "").localeCompare(String(a.postedAt || ""))
-        : compareJobsByRank(a, b)
-    );
-  }, [state.jobs, query, stageFilter, qualityFilter, bandFilter, cohortFilter, frozenIds, sortBy]);
+    if (sortBy === "date") {
+      return [...list].sort(
+        (a, b) =>
+          String(b.job.postedAt || "").localeCompare(String(a.job.postedAt || "")) ||
+          a.job.id.localeCompare(b.job.id)
+      );
+    }
+    return list;
+  }, [sourceList, query, stageFilter, qualityFilter, bandFilter, cohortFilter, frozenIds, sortBy]);
 
   const hasActiveFilters =
     Boolean(query.trim()) ||
@@ -77,14 +111,19 @@ export default function OpportunitiesPage() {
     setCohortFilter("all");
   };
 
+  const nonZeroExclusions = (Object.entries(selection.excludedCounts) as [
+    ExclusionReasonKey,
+    number
+  ][]).filter(([, count]) => count > 0);
+
   // Visual hierarchy variation (R-14): ready-to-act Strong Fit roles get a prominent full-width band
   const strongFits = filtered.filter(
-    (j) =>
-      getDecisionBand(j) === "strong" &&
-      !["dismissed", "rejected", "withdrawn"].includes(j.stage)
+    ({ job, decisionBand }) =>
+      decisionBand === "strong" &&
+      !["dismissed", "rejected", "withdrawn"].includes(job.stage)
   );
-  const strongIds = new Set(strongFits.map((j) => j.id));
-  const otherJobs = filtered.filter((j) => !strongIds.has(j.id));
+  const strongIds = new Set(strongFits.map((item) => item.job.id));
+  const otherJobs = filtered.filter((item) => !strongIds.has(item.job.id));
 
   return (
     <>
@@ -92,7 +131,7 @@ export default function OpportunitiesPage() {
         <div>
           <h1>Opportunity Radar</h1>
           <p className="page-head-sub">
-            Compare imported listings by confirmed eligibility, description completeness, and requirement evidence.
+            Compare imported listings by target occupation fit, confirmed eligibility, description completeness, and requirement evidence.
           </p>
         </div>
         <Link href="/sources" className="btn btn-primary">
@@ -100,15 +139,28 @@ export default function OpportunitiesPage() {
         </Link>
       </div>
 
+      {!selection.profileConfigured && (
+        <div className="alert-banner alert-warn" role="status">
+          <div>
+            <strong>Target roles not configured:</strong> Legacy ranking is active. Set your target
+            roles in Career Profile to enable occupation-aware filtering.
+          </div>
+          <Link href="/profile" className="btn btn-secondary">
+            Configure target roles
+          </Link>
+        </div>
+      )}
+
       <section className="panel panel-pad" style={{ marginBottom: 18 }} aria-labelledby="cohort-heading">
         <div className="req-head">
           <div>
             <h2 id="cohort-heading">
-              Trial top-10 cohort ({trialSummary.frozenCount}/10 frozen)
+              Trial top-10 cohort ({trialSummary.frozenCount}/10 collected)
             </h2>
             <p className="small muted">
-              Relevance: {trialSummary.relevanceDisplay}. Excludes samples, duplicates, previously
-              rated roles, and ineligible roles. Frozen entries are never silently replaced.
+              Collected: {trialSummary.frozenCount}/10 · Rated: {trialSummary.frozenRatedCount} ·
+              Relevant: {trialSummary.frozenRelevantCount} · Status: {trialSummary.relevanceDisplay}.
+              Frozen entries are never silently replaced.
             </p>
           </div>
           <div className="badge-row">
@@ -125,9 +177,14 @@ export default function OpportunitiesPage() {
               <button
                 type="button"
                 className="btn btn-text"
-                onClick={() =>
-                  setCohortFilter((prev) => (prev === "unrated" ? "all" : "unrated"))
-                }
+                onClick={() => {
+                  if (cohortFilter === "unrated") {
+                    setCohortFilter("all");
+                  } else {
+                    setView("all");
+                    setCohortFilter("unrated");
+                  }
+                }}
               >
                 {cohortFilter === "unrated"
                   ? "Show all roles"
@@ -137,6 +194,54 @@ export default function OpportunitiesPage() {
           </div>
         </div>
       </section>
+
+      <div className="radar-view-bar">
+        <div className="view-tabs" role="tablist" aria-label="Opportunity views">
+          <button
+            type="button"
+            role="tab"
+            id="tab-recommended"
+            aria-selected={view === "recommended"}
+            className={`view-tab ${view === "recommended" ? "view-tab-active" : ""}`}
+            onClick={() => {
+              setView("recommended");
+              if (cohortFilter !== "all") setCohortFilter("all");
+            }}
+          >
+            Recommended ({selection.recommended.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            id="tab-all-jobs"
+            aria-selected={view === "all"}
+            className={`view-tab ${view === "all" ? "view-tab-active" : ""}`}
+            onClick={() => setView("all")}
+          >
+            All jobs ({selection.allEvaluated.length})
+          </button>
+        </div>
+
+        {nonZeroExclusions.length > 0 && (
+          <div className="excluded-summary small muted" aria-label="Excluded counts by reason">
+            <span>
+              Excluded from Recommended:{" "}
+              {nonZeroExclusions
+                .map(([key, count]) => `${exclusionReasonLabel(key)} (${count})`)
+                .join(", ")}
+            </span>
+            {view === "recommended" && (
+              <button
+                type="button"
+                className="btn btn-text"
+                onClick={() => setView("all")}
+              >
+                Inspect in All jobs
+              </button>
+            )}
+          </div>
+        )}
+      </div>
 
       <div className="toolbar" role="search" aria-label="Filter opportunities">
         <label htmlFor="radar-search" className="skip-link">
@@ -202,11 +307,15 @@ export default function OpportunitiesPage() {
           <strong>
             {hasActiveFilters
               ? "No opportunities match your current filters."
+              : view === "recommended" && selection.allEvaluated.length > 0
+              ? "No jobs currently qualify for Recommended."
               : "Your opportunity radar is empty."}
           </strong>
           <p className="small muted">
             {hasActiveFilters
               ? "Clear one or more filters to view the rest of your saved records."
+              : view === "recommended" && selection.allEvaluated.length > 0
+              ? `All ${selection.allEvaluated.length} saved record(s) are visible in All jobs with their exclusion reasons (samples, outside-target roles, uncertain roles, low priority, or already rated items stay out of Recommended).`
               : "Paste a Heca JSON batch, import a file, or add a listing manually to start tracking."}
           </p>
           <div className="badge-row">
@@ -214,6 +323,15 @@ export default function OpportunitiesPage() {
               <button type="button" className="btn btn-primary" onClick={clearFilters}>
                 Clear all filters
               </button>
+            ) : view === "recommended" && selection.allEvaluated.length > 0 ? (
+              <>
+                <button type="button" className="btn btn-primary" onClick={() => setView("all")}>
+                  Open All jobs ({selection.allEvaluated.length})
+                </button>
+                <Link href="/sources" className="btn btn-secondary">
+                  Import real jobs
+                </Link>
+              </>
             ) : (
               <>
                 <Link href="/sources" className="btn btn-primary">
@@ -235,12 +353,20 @@ export default function OpportunitiesPage() {
                 Eligible roles with full descriptions, current analysis, and verified technical evidence.
               </p>
               <div className="featured-list">
-                {strongFits.map((job) => (
+                {strongFits.map(({ job, role, isProvisional, explanation }) => (
                   <article key={job.id} className="panel featured-card">
                     <div className="stack-md" style={{ gap: 8 }}>
                       <div className="badge-row">
                         <span className="status-badge badge-strong">Strong fit</span>
+                        {role.profileConfigured && (
+                          <span className={`status-badge ${ROLE_BADGE_CLASS[role.alignment]}`}>
+                            {roleAlignmentLabel(role.alignment)}
+                          </span>
+                        )}
                         <span className="status-badge">{stageLabel(job.stage)}</span>
+                        {isProvisional && (
+                          <span className="status-badge badge-review">Provisional score</span>
+                        )}
                         {frozenIds.has(job.id) && (
                           <span className="status-badge">Frozen top-10</span>
                         )}
@@ -255,6 +381,7 @@ export default function OpportunitiesPage() {
                           {job.salary ? ` · ${job.salary}` : ""}
                         </p>
                       </div>
+                      <p className="small muted">{explanation}</p>
                       <p className="body-copy small">{job.summary || "No summary imported."}</p>
                     </div>
                     <div className="triage-row-actions">
@@ -284,86 +411,99 @@ export default function OpportunitiesPage() {
               <h2 id="triage-grid-heading">
                 {strongFits.length > 0
                   ? `Needs review or unassessed (${otherJobs.length})`
+                  : view === "recommended"
+                  ? `Recommended roles (${otherJobs.length})`
                   : `All matching opportunities (${otherJobs.length})`}
               </h2>
               <p className="small muted">
-                Listings with unconfirmed eligibility, partial details, stale scores, or closed stages.
+                {view === "recommended"
+                  ? "Target and adjacent roles in Strong or Review bands ordered by occupation fit, evidence tier, and score."
+                  : "All saved listings including uncertain, outside-target, low-priority, stale, unassessed, and sample records."}
               </p>
               <div className="radar-grid">
-                {otherJobs.map((job) => {
-                  const band = getDecisionBand(job);
-                  return (
-                    <article key={job.id} className="panel radar-card">
-                      <div className="radar-card-head">
-                        <div>
-                          <span className="job-title">{job.title}</span>
-                          <p className="small muted">
-                            {job.company} · {job.location}
-                            {job.workMode ? ` · ${job.workMode}` : ""}
-                          </p>
-                        </div>
-                        <span className={`status-badge badge-${band}`}>
-                          {decisionBandLabel(band, job.stale)}
-                        </span>
+                {otherJobs.map(({ job, decisionBand, role, isProvisional, explanation }) => (
+                  <article key={job.id} className="panel radar-card">
+                    <div className="radar-card-head">
+                      <div>
+                        <span className="job-title">{job.title}</span>
+                        <p className="small muted">
+                          {job.company} · {job.location}
+                          {job.workMode ? ` · ${job.workMode}` : ""}
+                        </p>
                       </div>
+                      <span className={`status-badge badge-${decisionBand}`}>
+                        {decisionBandLabel(decisionBand, job.stale)}
+                      </span>
+                    </div>
 
-                      <div className="badge-row">
-                        <span
-                          className={`status-badge ${
-                            job.quality === "full" ? "badge-strong" : "badge-review"
-                          }`}
+                    <div className="badge-row">
+                      {role.profileConfigured && (
+                        <span className={`status-badge ${ROLE_BADGE_CLASS[role.alignment]}`}>
+                          {roleAlignmentLabel(role.alignment)}
+                        </span>
+                      )}
+                      <span
+                        className={`status-badge ${
+                          job.quality === "full" ? "badge-strong" : "badge-review"
+                        }`}
+                      >
+                        {qualityLabel(job.quality)}
+                      </span>
+                      <span
+                        className={`status-badge ${
+                          job.eligibility === "eligible"
+                            ? "badge-strong"
+                            : job.eligibility === "ineligible"
+                            ? "badge-ineligible"
+                            : "badge-review"
+                        }`}
+                      >
+                        {eligibilityLabel(job.eligibility)}
+                      </span>
+                      {isProvisional && (
+                        <span className="status-badge badge-review">Provisional score</span>
+                      )}
+                      {frozenIds.has(job.id) && (
+                        <span className="status-badge">Frozen top-10</span>
+                      )}
+                      <span className="small muted">{formatScoreMeta(job)}</span>
+                    </div>
+
+                    <p className="small" style={{ color: "var(--ink)" }}>
+                      {explanation}
+                    </p>
+
+                    <p className="small muted">
+                      {job.summary || "No job description imported yet."}
+                    </p>
+
+                    <div className="small muted">
+                      {job.source} · {job.postedAt || "Date unknown"}
+                      {job.salary ? ` · ${job.salary}` : ""}
+                      {job.mock ? " · Sample record" : ""}
+                    </div>
+
+                    <div className="radar-card-foot">
+                      <span className="status-badge">{stageLabel(job.stage)}</span>
+                      <div className="triage-row-actions">
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          onClick={() => toggleShortlist(job.id)}
                         >
-                          {qualityLabel(job.quality)}
-                        </span>
-                        <span
-                          className={`status-badge ${
-                            job.eligibility === "eligible"
-                              ? "badge-strong"
-                              : job.eligibility === "ineligible"
-                              ? "badge-ineligible"
-                              : "badge-review"
-                          }`}
+                          {job.stage === "shortlisted" ? "Unshortlist" : "Shortlist"}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          onClick={() => openJobDetail(job.id)}
                         >
-                          {eligibilityLabel(job.eligibility)}
-                        </span>
-                        {frozenIds.has(job.id) && (
-                          <span className="status-badge">Frozen top-10</span>
-                        )}
-                        <span className="small muted">{formatScoreMeta(job)}</span>
+                          View analysis
+                        </button>
                       </div>
-
-                      <p className="small muted">
-                        {job.summary || "No job description imported yet."}
-                      </p>
-
-                      <div className="small muted">
-                        {job.source} · {job.postedAt || "Date unknown"}
-                        {job.salary ? ` · ${job.salary}` : ""}
-                        {job.mock ? " · Sample record" : ""}
-                      </div>
-
-                      <div className="radar-card-foot">
-                        <span className="status-badge">{stageLabel(job.stage)}</span>
-                        <div className="triage-row-actions">
-                          <button
-                            type="button"
-                            className="btn btn-secondary"
-                            onClick={() => toggleShortlist(job.id)}
-                          >
-                            {job.stage === "shortlisted" ? "Unshortlist" : "Shortlist"}
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-primary"
-                            onClick={() => openJobDetail(job.id)}
-                          >
-                            View analysis
-                          </button>
-                        </div>
-                      </div>
-                    </article>
-                  );
-                })}
+                    </div>
+                  </article>
+                ))}
               </div>
             </section>
           )}
