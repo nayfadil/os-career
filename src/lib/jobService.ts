@@ -220,13 +220,23 @@ export function sanitizeHttpsUrlWithInfo(raw: unknown): SanitizedUrlResult {
         keep.set(key, value.trim());
       }
     }
+    // Glassdoor identifies the listing by jl, even when two roles share a slug.
+    const glassdoorListing =
+      /(^|\.)glassdoor\.(com|co\.uk|com\.my|co\.id|sg)$/i.test(parsed.hostname) &&
+      parsed.pathname.startsWith("/job-listing/");
+    const listingIds = parsed.searchParams.getAll("jl");
+    if (glassdoorListing && listingIds.length === 1 && /^[1-9]\d{0,19}$/.test(listingIds[0])) {
+      keep.set("jl", listingIds[0]);
+    }
     const keptCount = Array.from(keep.keys()).length;
     parsed.search = keep.toString();
 
     const genericPath = /^\/?(jobs|careers|search|vacancies|apply)?\/?$/i.test(
       parsed.pathname
     );
-    const fallbackWarning = originalParamCount > 0 && keptCount === 0 && genericPath;
+    const fallbackWarning =
+      (originalParamCount > 0 && keptCount === 0 && genericPath) ||
+      (glassdoorListing && !keep.has("jl"));
 
     return { url: parsed.href, fallbackWarning };
   } catch {
@@ -825,7 +835,7 @@ export function applyImportPreview(
       const shouldBeStale =
         incoming.score !== null &&
         incomingRev !== null &&
-        incomingRev < currentProfileRevision;
+        incomingRev !== currentProfileRevision;
 
       nextJobs.push({
         ...incoming,
@@ -875,10 +885,10 @@ export function applyImportPreview(
 
       if (incoming.score === null) {
         nextStale = false;
-      } else if (incomingRev !== null && incomingRev >= currentProfileRevision) {
+      } else if (incomingRev !== null && incomingRev === currentProfileRevision) {
         nextStale = false;
         nextProfileRevision = incomingRev;
-      } else if (incomingRev !== null && incomingRev < currentProfileRevision) {
+      } else if (incomingRev !== null && incomingRev !== currentProfileRevision) {
         nextStale = true;
         nextProfileRevision = incomingRev;
       } else {
