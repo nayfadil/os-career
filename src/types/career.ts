@@ -108,12 +108,16 @@ export interface CandidateProfile {
   evidenceItems: EvidenceItem[];
 }
 
+export type TrialBatchSourceType = "email_alerts" | "public_discovery";
+
 export interface TrialBatchRecord {
   id: string;
   recordedAt: string;
+  sourceType?: TrialBatchSourceType;
   alertEmailsExamined: number;
   extractedLinks: number;
   confirmedCorrectLinks: number;
+  duplicateCount?: number;
   uniqueRoleIds: string[];
   qualityCounts: {
     full: number;
@@ -146,6 +150,9 @@ export interface ReviewTimeLog {
 
 export interface TrialState {
   startedAt: string | null;
+  onboardingDismissed?: boolean;
+  lastHecaProfileCopyAt?: string | null;
+  lastDiscoveryPromptCopyAt?: string | null;
   batches: TrialBatchRecord[];
   firstSeenQuality: Record<string, JobQuality>;
   frozenTopTen: FrozenRecommendation[];
@@ -158,6 +165,7 @@ export interface WorkspaceState {
   profile: CandidateProfile;
   jobs: JobOpportunity[];
   lastImport: string | null;
+  lastBackupAt?: string | null;
   trial: TrialState;
 }
 

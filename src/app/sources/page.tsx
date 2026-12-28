@@ -2,10 +2,16 @@
 
 import React, { useMemo, useRef, useState } from "react";
 import { useWorkspace } from "@/context/WorkspaceContext";
+import { buildJobDiscoveryPrompt } from "@/lib/jobService";
 import { SAMPLE_HECA_JSON } from "@/lib/seedData";
 import { parseAndPreviewBackup } from "@/lib/storage";
 import { computeTrialMetrics } from "@/lib/trialMetrics";
-import type { BackupPreview, ImportPreviewResult, ImportSummary } from "@/types/career";
+import type {
+  BackupPreview,
+  ImportPreviewResult,
+  ImportSummary,
+  TrialBatchSourceType,
+} from "@/types/career";
 
 const SAMPLE_TSV = `title\tcompany\tlocation\tsource\tworkMode\tsalary\tsummary
 Backend Lead, Core Banking\tKuala Pay\tKuala Lumpur, Malaysia\tGoogle Sheet\tHybrid\tMYR 18,000/month\tLead Java and Spring Boot ledger services for regional settlement.`;
@@ -13,7 +19,7 @@ Backend Lead, Core Banking\tKuala Pay\tKuala Lumpur, Malaysia\tGoogle Sheet\tHyb
 export default function SourcesPage() {
   const {
     state,
-    hasMockData,
+    localTodayIso,
     hasSampleEvidence,
     previewImport,
     commitImportPreview,
@@ -24,7 +30,9 @@ export default function SourcesPage() {
     resetDemoWorkspace,
     logReviewTime,
     exportTrialSummary,
+    markDiscoveryPromptCopied,
     openAddModal,
+    notify,
   } = useWorkspace();
 
   const jobFileInputRef = useRef<HTMLInputElement>(null);
@@ -34,9 +42,15 @@ export default function SourcesPage() {
   const [pasteText, setPasteText] = useState("");
   const [importPreview, setImportPreview] = useState<ImportPreviewResult | null>(null);
   const [lastResult, setLastResult] = useState<ImportSummary | null>(null);
+  const [batchSourceType, setBatchSourceType] = useState<TrialBatchSourceType>("email_alerts");
   const [batchEmails, setBatchEmails] = useState("");
   const [batchExtracted, setBatchExtracted] = useState("");
   const [batchConfirmed, setBatchConfirmed] = useState("");
+  const [batchDuplicates, setBatchDuplicates] = useState("");
+
+  // Phase 5 Job Discovery Prompt preview
+  const [showDiscoveryPrompt, setShowDiscoveryPrompt] = useState(false);
+  const [includeCompensation, setIncludeCompensation] = useState(true);
 
   // WP1 Backup restore state
   const [backupPreview, setBackupPreview] = useState<BackupPreview | null>(null);
@@ -64,9 +78,27 @@ export default function SourcesPage() {
   );
 
   const trialSummary = useMemo(
-    () => computeTrialMetrics(state.jobs, state.trial),
-    [state.jobs, state.trial]
+    () => computeTrialMetrics(state.jobs, state.trial, localTodayIso),
+    [state.jobs, state.trial, localTodayIso]
   );
+
+  const discoveryPromptText = useMemo(
+    () =>
+      showDiscoveryPrompt
+        ? buildJobDiscoveryPrompt(state.profile, { includeCompensation, days: 7 })
+        : "",
+    [showDiscoveryPrompt, state.profile, includeCompensation]
+  );
+
+  const handleCopyDiscoveryPrompt = async () => {
+    markDiscoveryPromptCopied();
+    try {
+      await navigator.clipboard.writeText(discoveryPromptText);
+      notify("Job Discovery Prompt copied for Heca.");
+    } catch {
+      notify("Select and copy the prompt text from the preview box.");
+    }
+  };
 
   const handlePreviewPaste = (ev: React.FormEvent) => {
     ev.preventDefault();
@@ -111,13 +143,16 @@ export default function SourcesPage() {
     const emails = Number(batchEmails) || 0;
     const extracted = Number(batchExtracted) || 0;
     const confirmed = Number(batchConfirmed) || 0;
+    const duplicates = Number(batchDuplicates) || 0;
     const summary = commitImportPreview(
       importPreview,
-      emails > 0 || extracted > 0 || confirmed > 0
+      emails > 0 || extracted > 0 || confirmed > 0 || duplicates > 0 || batchSourceType === "public_discovery"
         ? {
-            alertEmailsExamined: emails,
+            sourceType: batchSourceType,
+            alertEmailsExamined: batchSourceType === "public_discovery" ? 0 : emails,
             extractedLinks: extracted,
             confirmedCorrectLinks: confirmed,
+            duplicateCount: duplicates,
           }
         : undefined
     );
@@ -127,6 +162,7 @@ export default function SourcesPage() {
     setBatchEmails("");
     setBatchExtracted("");
     setBatchConfirmed("");
+    setBatchDuplicates("");
   };
 
   const handleBackupFileChange = async (ev: React.ChangeEvent<HTMLInputElement>) => {
@@ -183,13 +219,59 @@ export default function SourcesPage() {
         <div>
           <h1>Sources &amp; Import</h1>
           <p className="page-head-sub">
-            Preview and commit Heca JSON or spreadsheet rows, protect your local workspace with versioned backups, and record personal trial measurements.
+            Generate a Heca Job Discovery Prompt, preview and commit JSON or spreadsheet batches, protect your local workspace with versioned backups, and log personal trial measurements.
           </p>
         </div>
-        <button type="button" className="btn btn-secondary" onClick={openAddModal}>
-          Add single opportunity
-        </button>
+        <div className="badge-row">
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => setShowDiscoveryPrompt((v) => !v)}
+          >
+            {showDiscoveryPrompt ? "Hide discovery prompt" : "Copy Job Discovery Prompt"}
+          </button>
+          <button type="button" className="btn btn-secondary" onClick={openAddModal}>
+            Add single opportunity
+          </button>
+        </div>
       </div>
+
+      {showDiscoveryPrompt && (
+        <section className="panel panel-pad" style={{ marginBottom: 20 }} aria-labelledby="discovery-prompt-heading">
+          <h2 id="discovery-prompt-heading">
+            Job Discovery Prompt for Heca (Last 7 days · Profile Rev {state.profile.revision})
+          </h2>
+          <p className="small muted" style={{ marginTop: 4, marginBottom: 10 }}>
+            Preview before copying. Instructs Heca to inspect authorized Gmail job alerts from the last 7 days (LinkedIn, JobStreet, Indeed, Glassdoor, recruiters), return schemaVersion 1 JSON, and never apply or modify your inbox.
+          </p>
+          <label className="checkbox-row" style={{ marginBottom: 8 }}>
+            <input
+              type="checkbox"
+              checked={includeCompensation}
+              onChange={(ev) => setIncludeCompensation(ev.target.checked)}
+            />
+            <span className="small">Include approved compensation preference in prompt</span>
+          </label>
+          <textarea
+            readOnly
+            className="code-textarea"
+            aria-label="Job Discovery Prompt preview"
+            value={discoveryPromptText}
+          />
+          <div className="badge-row" style={{ marginTop: 12 }}>
+            <button type="button" className="btn btn-primary" onClick={handleCopyDiscoveryPrompt}>
+              Copy prompt to clipboard
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => setShowDiscoveryPrompt(false)}
+            >
+              Close preview
+            </button>
+          </div>
+        </section>
+      )}
 
       <div className="sources-layout">
         <div className="stack-md">
@@ -330,17 +412,32 @@ export default function SourcesPage() {
                 {importPreview.canCommit && (
                   <div className="stack-md" style={{ marginTop: 14 }}>
                     <div className="form-grid">
-                      <div className="field-group">
-                        <label htmlFor="batch-emails">Alert emails examined (optional)</label>
-                        <input
-                          id="batch-emails"
-                          type="number"
-                          min="0"
-                          value={batchEmails}
-                          onChange={(ev) => setBatchEmails(ev.target.value)}
-                          placeholder="0"
-                        />
+                      <div className="field-group field-full">
+                        <label htmlFor="batch-source-type">Batch source type (keeps public discoveries separate from email alerts)</label>
+                        <select
+                          id="batch-source-type"
+                          value={batchSourceType}
+                          onChange={(ev) =>
+                            setBatchSourceType(ev.target.value as TrialBatchSourceType)
+                          }
+                        >
+                          <option value="email_alerts">Authorized Gmail job alerts</option>
+                          <option value="public_discovery">Public job discovery (excluded from email count)</option>
+                        </select>
                       </div>
+                      {batchSourceType === "email_alerts" && (
+                        <div className="field-group">
+                          <label htmlFor="batch-emails">Alert emails examined (optional)</label>
+                          <input
+                            id="batch-emails"
+                            type="number"
+                            min="0"
+                            value={batchEmails}
+                            onChange={(ev) => setBatchEmails(ev.target.value)}
+                            placeholder="0"
+                          />
+                        </div>
+                      )}
                       <div className="field-group">
                         <label htmlFor="batch-extracted">Extracted vacancy links (optional)</label>
                         <input
@@ -352,9 +449,9 @@ export default function SourcesPage() {
                           placeholder="0"
                         />
                       </div>
-                      <div className="field-group field-full">
+                      <div className="field-group">
                         <label htmlFor="batch-confirmed">
-                          Manually confirmed correct links (optional)
+                          Confirmed valid links (optional)
                         </label>
                         <input
                           id="batch-confirmed"
@@ -362,6 +459,19 @@ export default function SourcesPage() {
                           min="0"
                           value={batchConfirmed}
                           onChange={(ev) => setBatchConfirmed(ev.target.value)}
+                          placeholder="0"
+                        />
+                      </div>
+                      <div className="field-group">
+                        <label htmlFor="batch-duplicates">
+                          Duplicate vacancies reported (optional)
+                        </label>
+                        <input
+                          id="batch-duplicates"
+                          type="number"
+                          min="0"
+                          value={batchDuplicates}
+                          onChange={(ev) => setBatchDuplicates(ev.target.value)}
                           placeholder="0"
                         />
                       </div>
@@ -395,7 +505,7 @@ export default function SourcesPage() {
               <div>
                 <h2 id="trial-metrics-heading">2. Personal trial measurements</h2>
                 <p className="small muted">
-                  Record manual baseline and assisted review sessions (including Heca prep and import time).
+                  Record manual baseline and assisted review sessions (including Heca prep, corrections, and import time).
                 </p>
               </div>
               <button type="button" className="btn btn-secondary" onClick={exportTrialSummary}>
@@ -404,6 +514,14 @@ export default function SourcesPage() {
             </div>
 
             <dl className="trial-mini-list" style={{ marginTop: 14 }}>
+              <div>
+                <dt>Authorized alert emails evaluated (target 20 to 50)</dt>
+                <dd>
+                  {trialSummary.totalAlertEmails > 0
+                    ? `${trialSummary.totalAlertEmails} emails (${trialSummary.publicDiscoveryBatches} separate public batch(es))`
+                    : "Awaiting data"}
+                </dd>
+              </div>
               <div>
                 <dt>Frozen top-10 relevance</dt>
                 <dd>{trialSummary.relevanceDisplay}</dd>
@@ -414,7 +532,12 @@ export default function SourcesPage() {
               </div>
               <div>
                 <dt>Link extraction precision</dt>
-                <dd>{trialSummary.extractionDisplay}</dd>
+                <dd>
+                  {trialSummary.extractionDisplay}
+                  {trialSummary.totalDuplicates > 0
+                    ? ` · ${trialSummary.totalDuplicates} duplicates logged`
+                    : ""}
+                </dd>
               </div>
               <div>
                 <dt>First-seen description quality (real roles)</dt>
@@ -550,7 +673,11 @@ export default function SourcesPage() {
           <section className="panel panel-pad" aria-labelledby="backup-restore-heading">
             <h2 id="backup-restore-heading">Workspace backup and restore</h2>
             <p className="small muted" style={{ marginTop: 4 }}>
-              Backups include your profile, verified evidence, all jobs, stage history, notes, follow-ups, feedback, and trial logs. Downloaded backups are separate local copies and do not auto-sync.
+              Local browser storage is specific to this device and browser profile. Backups include your profile, verified evidence, all jobs, analysis history, stage history, notes, follow-ups, feedback, and pilot records. Downloaded backups are separate local copies and do not auto-sync.
+            </p>
+            <p className="small" style={{ marginTop: 8 }}>
+              <strong>Last backup:</strong>{" "}
+              {state.lastBackupAt ? state.lastBackupAt.slice(0, 19).replace("T", " ") + " UTC" : "No backup downloaded yet"}
             </p>
             <div className="badge-row" style={{ marginTop: 14 }}>
               <button type="button" className="btn btn-secondary" onClick={exportWorkspace}>
@@ -722,14 +849,14 @@ export default function SourcesPage() {
             <div className="source-row">
               <div>
                 <strong>Heca / ChatGPT handoff</strong>
-                <p className="small muted">Manual paste or JSON file import. No direct API active.</p>
+                <p className="small muted">Manual prompt copy and JSON/TSV import. No direct API active.</p>
               </div>
               <span className="status-badge badge-review">Manual only</span>
             </div>
             <div className="source-row">
               <div>
                 <strong>Gmail job alerts</strong>
-                <p className="small muted">Not connected in local Phase A/B workspace.</p>
+                <p className="small muted">Authorized manually through Heca only. Not connected directly to this app.</p>
               </div>
               <span className="status-badge">Not connected</span>
             </div>

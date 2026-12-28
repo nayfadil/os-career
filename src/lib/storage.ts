@@ -177,6 +177,11 @@ function normalizeTrial(raw: Partial<TrialState> | undefined): TrialState {
   }
   return {
     startedAt: typeof raw.startedAt === "string" ? raw.startedAt : null,
+    onboardingDismissed: Boolean(raw.onboardingDismissed),
+    lastHecaProfileCopyAt:
+      typeof raw.lastHecaProfileCopyAt === "string" ? raw.lastHecaProfileCopyAt : null,
+    lastDiscoveryPromptCopyAt:
+      typeof raw.lastDiscoveryPromptCopyAt === "string" ? raw.lastDiscoveryPromptCopyAt : null,
     batches: Array.isArray(raw.batches) ? raw.batches : [],
     firstSeenQuality:
       raw.firstSeenQuality && typeof raw.firstSeenQuality === "object"
@@ -192,6 +197,7 @@ export function normalizeWorkspaceState(raw: Partial<WorkspaceState>): Workspace
     schemaVersion: 1,
     cleared: Boolean(raw.cleared),
     lastImport: typeof raw.lastImport === "string" ? raw.lastImport : null,
+    lastBackupAt: typeof raw.lastBackupAt === "string" ? raw.lastBackupAt : null,
     profile: normalizeProfile(raw.profile),
     jobs: Array.isArray(raw.jobs) ? raw.jobs.map((j, i) => normalizeJob(j, i)) : [],
     trial: normalizeTrial(raw.trial),

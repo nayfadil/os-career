@@ -1,8 +1,12 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { useWorkspace } from "@/context/WorkspaceContext";
-import { buildHecaPromptSnapshot } from "@/lib/jobService";
+import {
+  buildHecaPromptSnapshot,
+  buildJobDiscoveryPrompt,
+  getProfileCompleteness,
+} from "@/lib/jobService";
 import type { EvidenceItem } from "@/types/career";
 
 const CATEGORIES: EvidenceItem["category"][] = [
@@ -25,7 +29,15 @@ const TIME_ZONES = [
 ];
 
 export default function ProfilePage() {
-  const { state, saveProfile, addEvidenceItem, removeEvidenceItem, notify } = useWorkspace();
+  const {
+    state,
+    saveProfile,
+    addEvidenceItem,
+    removeEvidenceItem,
+    markHecaProfileCopied,
+    markDiscoveryPromptCopied,
+    notify,
+  } = useWorkspace();
   const [form, setForm] = useState({
     name: state.profile.name,
     title: state.profile.title,
@@ -42,7 +54,8 @@ export default function ProfilePage() {
   const [evDetail, setEvDetail] = useState("");
   const [evSource, setEvSource] = useState("Confirmed candidate profile");
   const [evError, setEvError] = useState<string | null>(null);
-  const [showHecaPreview, setShowHecaPreview] = useState(false);
+  const [promptMode, setPromptMode] = useState<"none" | "profile" | "discovery">("none");
+  const [includeCompensation, setIncludeCompensation] = useState(true);
 
   useEffect(() => {
     setForm({
@@ -56,6 +69,8 @@ export default function ProfilePage() {
       timeZone: state.profile.timeZone || "Asia/Kuala_Lumpur",
     });
   }, [state.profile]);
+
+  const completeness = useMemo(() => getProfileCompleteness(state.profile), [state.profile]);
 
   const handleSaveProfile = (ev: React.FormEvent) => {
     ev.preventDefault();
@@ -79,12 +94,26 @@ export default function ProfilePage() {
     setEvDetail("");
   };
 
-  const hecaSnapshot = showHecaPreview ? buildHecaPromptSnapshot(state.profile) : "";
+  const promptText =
+    promptMode === "profile"
+      ? buildHecaPromptSnapshot(state.profile, null, { includeCompensation })
+      : promptMode === "discovery"
+      ? buildJobDiscoveryPrompt(state.profile, { includeCompensation, days: 7 })
+      : "";
 
-  const handleCopyHeca = async () => {
+  const handleCopyPrompt = async () => {
+    if (promptMode === "profile") {
+      markHecaProfileCopied();
+    } else if (promptMode === "discovery") {
+      markDiscoveryPromptCopied();
+    }
     try {
-      await navigator.clipboard.writeText(hecaSnapshot);
-      notify("Redacted profile snapshot copied for Heca.");
+      await navigator.clipboard.writeText(promptText);
+      notify(
+        promptMode === "discovery"
+          ? "Job Discovery Prompt copied for Heca."
+          : "Redacted profile snapshot copied for Heca."
+      );
     } catch {
       notify("Select and copy the text in the preview box.");
     }
@@ -99,30 +128,70 @@ export default function ProfilePage() {
             Profile revision {state.profile.revision}. Meaningful changes increment the revision and mark existing scored opportunities stale so you never rely on outdated math.
           </p>
         </div>
-        <button
-          type="button"
-          className="btn btn-secondary"
-          onClick={() => setShowHecaPreview((v) => !v)}
-        >
-          {showHecaPreview ? "Hide Heca brief" : "Copy for Heca"}
-        </button>
+        <div className="badge-row">
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => setPromptMode((m) => (m === "profile" ? "none" : "profile"))}
+          >
+            {promptMode === "profile" ? "Hide Heca brief" : "Copy for Heca"}
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => setPromptMode((m) => (m === "discovery" ? "none" : "discovery"))}
+          >
+            {promptMode === "discovery" ? "Hide discovery prompt" : "Copy Job Discovery Prompt"}
+          </button>
+        </div>
       </div>
 
-      {showHecaPreview && (
+      {!completeness.isComplete && (
+        <div className="alert-banner alert-warn" role="status">
+          <div>
+            <strong>Profile incomplete for real job analysis:</strong> Missing{" "}
+            {completeness.missingFields.join(", ")}.
+            {completeness.unconfirmedSampleCount > 0
+              ? ` (${completeness.unconfirmedSampleCount} unconfirmed sample evidence item(s) are excluded from Heca exports by default.)`
+              : ""}
+          </div>
+        </div>
+      )}
+
+      {promptMode !== "none" && (
         <section className="panel panel-pad" style={{ marginBottom: 20 }}>
-          <h2>Candidate-approved Heca snapshot (Rev {state.profile.revision})</h2>
+          <h2>
+            {promptMode === "discovery"
+              ? `Job Discovery Prompt preview (Last 7 days · Rev ${state.profile.revision})`
+              : `Candidate-approved Heca snapshot (Rev ${state.profile.revision})`}
+          </h2>
           <p className="small muted" style={{ marginTop: 4, marginBottom: 10 }}>
-            Includes only approved profile facts and verified evidence. Private notes, raw emails, and contact details are excluded.
+            Includes only approved profile facts and confirmed evidence. Private notes, credentials, contact details, and unconfirmed sample items are excluded by default.
           </p>
+          <label className="checkbox-row" style={{ marginBottom: 8 }}>
+            <input
+              type="checkbox"
+              checked={includeCompensation}
+              onChange={(ev) => setIncludeCompensation(ev.target.checked)}
+            />
+            <span className="small">Include approved compensation preference in prompt</span>
+          </label>
           <textarea
             readOnly
             className="code-textarea"
-            aria-label="Profile Heca brief preview"
-            value={hecaSnapshot}
+            aria-label={
+              promptMode === "discovery"
+                ? "Job discovery prompt preview"
+                : "Profile Heca brief preview"
+            }
+            value={promptText}
           />
           <div className="badge-row" style={{ marginTop: 12 }}>
-            <button type="button" className="btn btn-primary" onClick={handleCopyHeca}>
+            <button type="button" className="btn btn-primary" onClick={handleCopyPrompt}>
               Copy to clipboard
+            </button>
+            <button type="button" className="btn btn-secondary" onClick={() => setPromptMode("none")}>
+              Close preview
             </button>
           </div>
         </section>

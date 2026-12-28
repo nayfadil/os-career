@@ -38,6 +38,7 @@ import type {
   ImportSummary,
   JobOpportunity,
   JobQuality,
+  TrialBatchSourceType,
   WorkspaceState,
 } from "@/types/career";
 
@@ -55,9 +56,11 @@ export interface ManualJobInput {
 }
 
 export interface TrialBatchMetaInput {
+  sourceType?: TrialBatchSourceType;
   alertEmailsExamined: number;
   extractedLinks: number;
   confirmedCorrectLinks: number;
+  duplicateCount?: number;
   notes?: string;
 }
 
@@ -118,6 +121,10 @@ interface WorkspaceContextValue {
     notes?: string;
   }) => void;
   exportTrialSummary: () => void;
+  dismissOnboarding: () => void;
+  restoreOnboarding: () => void;
+  markHecaProfileCopied: () => void;
+  markDiscoveryPromptCopied: () => void;
 }
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
@@ -499,13 +506,16 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
           batchMeta &&
           (batchMeta.alertEmailsExamined > 0 ||
             batchMeta.extractedLinks > 0 ||
+            (batchMeta.duplicateCount ?? 0) > 0 ||
             importedRoles.some((r) => !r.mock))
             ? recordTrialBatch(
                 prev.trial,
                 {
+                  sourceType: batchMeta.sourceType ?? "email_alerts",
                   alertEmailsExamined: batchMeta.alertEmailsExamined,
                   extractedLinks: batchMeta.extractedLinks,
                   confirmedCorrectLinks: batchMeta.confirmedCorrectLinks,
+                  duplicateCount: batchMeta.duplicateCount ?? 0,
                   roles: importedRoles,
                   notes: batchMeta.notes,
                 },
@@ -531,10 +541,13 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   );
 
   const exportWorkspace = useCallback(() => {
-    const json = serializeWorkspaceBackup(state);
+    const nowIso = new Date().toISOString();
+    const nextState: WorkspaceState = { ...state, lastBackupAt: nowIso };
+    const json = serializeWorkspaceBackup(nextState);
     downloadJsonFile(json, `os-career-backup-${localTodayIso}.json`);
+    commit((prev) => ({ ...prev, lastBackupAt: nowIso }));
     notify("Versioned workspace backup downloaded.");
-  }, [localTodayIso, notify, state]);
+  }, [commit, localTodayIso, notify, state]);
 
   const exportCorruptedRaw = useCallback(() => {
     if (!corruptedRaw) return;
@@ -656,6 +669,36 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     notify("Redacted trial summary exported.");
   }, [localTodayIso, notify, state.jobs, state.trial]);
 
+  const dismissOnboarding = useCallback(() => {
+    commit((prev) => ({
+      ...prev,
+      trial: { ...prev.trial, onboardingDismissed: true },
+    }));
+  }, [commit]);
+
+  const restoreOnboarding = useCallback(() => {
+    commit((prev) => ({
+      ...prev,
+      trial: { ...prev.trial, onboardingDismissed: false },
+    }));
+  }, [commit]);
+
+  const markHecaProfileCopied = useCallback(() => {
+    const nowIso = new Date().toISOString();
+    commit((prev) => ({
+      ...prev,
+      trial: { ...prev.trial, lastHecaProfileCopyAt: nowIso },
+    }));
+  }, [commit]);
+
+  const markDiscoveryPromptCopied = useCallback(() => {
+    const nowIso = new Date().toISOString();
+    commit((prev) => ({
+      ...prev,
+      trial: { ...prev.trial, lastDiscoveryPromptCopyAt: nowIso },
+    }));
+  }, [commit]);
+
   const hasMockData = useMemo(() => state.jobs.some((j) => j.mock), [state.jobs]);
   const hasSampleEvidence = useMemo(
     () => state.profile.evidenceItems.some((ev) => ev.mock) || !state.profile.sampleConfirmed,
@@ -702,6 +745,10 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       freezeTopTenCohort,
       logReviewTime,
       exportTrialSummary,
+      dismissOnboarding,
+      restoreOnboarding,
+      markHecaProfileCopied,
+      markDiscoveryPromptCopied,
     }),
     [
       state,
@@ -737,6 +784,10 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       freezeTopTenCohort,
       logReviewTime,
       exportTrialSummary,
+      dismissOnboarding,
+      restoreOnboarding,
+      markHecaProfileCopied,
+      markDiscoveryPromptCopied,
     ]
   );
 

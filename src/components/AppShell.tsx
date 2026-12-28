@@ -203,7 +203,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
           <footer className="workspace-footer">
             <span>
-              OS Career v0.5.0 local workspace (trusted single-user device). Never store passwords,
+              OS Career v0.5.1 local workspace (trusted single-user device). Never store passwords,
               raw mail bodies, or private CV files here.
             </span>
           </footer>

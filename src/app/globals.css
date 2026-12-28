@@ -1297,3 +1297,93 @@ select:user-invalid,
   border-radius: var(--radius-control);
   background: var(--surface);
 }
+
+/* v0.5.1 Onboarding Checklist & Phase 5 Pilot Dashboard */
+.onboarding-grid {
+  list-style: none;
+  margin: 14px 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.onboarding-step {
+  padding: 12px 14px;
+  border: 1px solid var(--divider);
+  border-radius: var(--radius-control);
+  background: var(--canvas);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.onboarding-step-done {
+  background: var(--surface);
+  border-color: var(--teal-soft);
+}
+
+.pilot-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin-top: 16px;
+}
+
+.pilot-metric-card {
+  padding: 16px;
+  border: 1px solid var(--divider);
+  border-radius: var(--radius-control);
+  background: var(--canvas);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pilot-metric-value {
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.pilot-outcomes-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin: 16px 0 0;
+  padding-top: 16px;
+  border-top: 1px solid var(--divider);
+}
+
+.pilot-outcomes-strip dt {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.pilot-outcomes-strip dd {
+  margin: 4px 0 0;
+  font-size: 1.25rem;
+  font-weight: 700;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 1040px) {
+  .onboarding-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 680px) {
+  .onboarding-grid,
+  .pilot-metrics-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .pilot-outcomes-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

@@ -47,14 +47,18 @@ export function JobDetailModal() {
 
   const job = state.jobs.find((j) => j.id === selectedJobId) ?? null;
 
+  const jobId = job?.id ?? null;
+  const jobNotes = job?.notes ?? "";
+  const jobFeedbackReason = job?.feedbackReason ?? "";
+
   useEffect(() => {
-    if (!job) return;
-    setDraftNotes(job.notes);
-    setReason(job.feedbackReason ?? "");
+    if (!jobId) return;
+    setDraftNotes(jobNotes);
+    setReason(jobFeedbackReason);
     setStageNote("");
     setShowHecaPreview(false);
     setConfirmRemove(false);
-  }, [job?.id]);
+  }, [jobId, jobNotes, jobFeedbackReason]);
 
   useEffect(() => {
     if (!selectedJobId) return;
@@ -273,7 +277,11 @@ export function JobDetailModal() {
                 className="btn btn-secondary"
                 onClick={() => setShowHecaPreview((v) => !v)}
               >
-                {showHecaPreview ? "Hide Heca brief" : "Copy for Heca"}
+                {showHecaPreview
+                  ? "Hide Heca brief"
+                  : job.stale || isProvisional
+                  ? "Re-analyze with Heca"
+                  : "Copy for Heca"}
               </button>
             </div>
             <p className="body-copy">{job.summary || "No job description imported."}</p>
@@ -282,7 +290,8 @@ export function JobDetailModal() {
               <div className="panel panel-pad" style={{ background: "var(--canvas)" }}>
                 <p className="small muted" style={{ marginBottom: 8 }}>
                   Preview of candidate-approved facts (Profile Rev {state.profile.revision}) and
-                  vacancy requirements. Private notes, raw emails, and contact details are excluded.
+                  selected vacancy details. Private notes, contact details, and unconfirmed samples
+                  are excluded. This vacancy stays unverified until updated JSON is imported.
                 </p>
                 <textarea
                   readOnly
