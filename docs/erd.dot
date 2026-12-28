@@ -1,0 +1,38 @@
+digraph G {
+ graph [rankdir=LR, bgcolor="#F5F7FB", pad=.32, nodesep=.48, ranksep=.70, fontname="DejaVu Sans", fontsize=22, labelloc=t, label="OS CAREER  |  LOGICAL DATA RELATIONSHIPS"];
+ node [shape=box, style="rounded,filled", color="#E0E7F0", fillcolor="#FFFFFF", fontcolor="#14233D", fontname="DejaVu Sans", fontsize=12, margin=".17,.1"];
+ edge [color="#7D8CA3", fontname="DejaVu Sans", fontsize=9, fontcolor="#475569", arrowsize=.6];
+ User [label="USER\nIdentity + settings", fillcolor="#14233D", color="#14233D", fontcolor="white"];
+ Profile [label="PROFILE\nVersioned verified facts",fillcolor="#EAF1FF"];
+ Preference [label="PREFERENCE\nHard / soft goals"];
+ Evidence [label="EVIDENCE\nSkills + experience"];
+ Source [label="SOURCE_CONNECTION\nAuthorization reference"];
+ Batch [label="IMPORT_BATCH\nImport version + status"];
+ Item [label="IMPORT_ITEM\nProvenance + outcome"];
+ Job [label="JOB\nCanonical source ID",fillcolor="#EAF1FF"];
+ Req [label="JOB_REQUIREMENT\nRequired / preferred"];
+ Analysis [label="JOB_ANALYSIS\nFit, quality + coverage",fillcolor="#1D4ED8",color="#1D4ED8",fontcolor="white"];
+ Match [label="MATCH_EVIDENCE\nRequirement + rationale"];
+ App [label="APPLICATION\nStage + follow-up",fillcolor="#EAF1FF"];
+ Event [label="APPLICATION_EVENT\nStage history"];
+ Feedback [label="JOB_FEEDBACK\nRelevance + reason"];
+ User -> Profile [label="1 : 1"];
+ User -> Source [label="1 : N"];
+ User -> Batch [label="1 : N"];
+ User -> App [label="1 : N"];
+ User -> Feedback [label="1 : N"];
+ Profile -> Preference [label="1 : N"];
+ Profile -> Evidence [label="1 : N"];
+ Profile -> Analysis [label="1 : N"];
+ Source -> Batch [label="0..1 : N"];
+ Batch -> Item [label="1 : N"];
+ Job -> Item [label="1 : N"];
+ Job -> Req [label="1 : N"];
+ Job -> Analysis [label="1 : N"];
+ Job -> App [label="1 : N"];
+ Job -> Feedback [label="1 : N"];
+ Analysis -> Match [label="1 : N"];
+ Evidence -> Match [label="0..1 : N"];
+ Req -> Match [label="1 : N"];
+ App -> Event [label="1 : N"];
+}

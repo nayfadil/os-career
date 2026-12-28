@@ -1,0 +1,155 @@
+{
+  "schemaVersion": 1,
+  "jobs": [
+    {
+      "id": "qa-01",
+      "title": "QA 01 · Java Technical Lead",
+      "company": "Synthetic Employer 1",
+      "location": "Kuala Lumpur",
+      "source": "Manual",
+      "url": "https://example.com/jobs/qa-01",
+      "workMode": "Onsite",
+      "salary": "",
+      "experienceLevel": "",
+      "postedAt": "2026-12-28",
+      "quality": "full",
+      "eligibility": "eligible",
+      "score": 80,
+      "coverage": 70,
+      "summary": "Synthetic decision-band test. Never apply.",
+      "requirements": [
+        {
+          "label": "Spring Boot",
+          "status": "match",
+          "evidence": "Verified experience"
+        }
+      ],
+      "recommendation": "QA fixture only. Exclude from pilot.",
+      "mock": true
+    },
+    {
+      "id": "qa-02",
+      "title": "QA 02 · Java Technical Lead",
+      "company": "Synthetic Employer 2",
+      "location": "Kuala Lumpur",
+      "source": "Manual",
+      "url": "https://example.com/jobs/qa-02",
+      "workMode": "Onsite",
+      "salary": "",
+      "experienceLevel": "",
+      "postedAt": "2026-12-28",
+      "quality": "full",
+      "eligibility": "unknown",
+      "score": 95,
+      "coverage": 95,
+      "summary": "Synthetic decision-band test. Never apply.",
+      "requirements": [
+        {
+          "label": "Spring Boot",
+          "status": "match",
+          "evidence": "Verified experience"
+        }
+      ],
+      "recommendation": "QA fixture only. Exclude from pilot.",
+      "mock": true
+    },
+    {
+      "id": "qa-03",
+      "title": "QA 03 · Java Technical Lead",
+      "company": "Synthetic Employer 3",
+      "location": "Kuala Lumpur",
+      "source": "Manual",
+      "url": "https://example.com/jobs/qa-03",
+      "workMode": "Onsite",
+      "salary": "",
+      "experienceLevel": "",
+      "postedAt": "2026-12-28",
+      "quality": "full",
+      "eligibility": "ineligible",
+      "score": 96,
+      "coverage": 98,
+      "summary": "Synthetic decision-band test. Never apply.",
+      "requirements": [
+        {
+          "label": "Spring Boot",
+          "status": "match",
+          "evidence": "Verified experience"
+        }
+      ],
+      "recommendation": "QA fixture only. Exclude from pilot.",
+      "mock": true
+    },
+    {
+      "id": "qa-04",
+      "title": "QA 04 · Java Technical Lead",
+      "company": "Synthetic Employer 4",
+      "location": "Kuala Lumpur",
+      "source": "Manual",
+      "url": "https://example.com/jobs/qa-04",
+      "workMode": "Onsite",
+      "salary": "",
+      "experienceLevel": "",
+      "postedAt": "2026-12-28",
+      "quality": "partial",
+      "eligibility": "eligible",
+      "score": 90,
+      "coverage": 90,
+      "summary": "Synthetic decision-band test. Never apply.",
+      "requirements": [
+        {
+          "label": "Spring Boot",
+          "status": "match",
+          "evidence": "Verified experience"
+        }
+      ],
+      "recommendation": "QA fixture only. Exclude from pilot.",
+      "mock": true
+    },
+    {
+      "id": "qa-05",
+      "title": "QA 05 · Java Technical Lead",
+      "company": "Synthetic Employer 5",
+      "location": "Kuala Lumpur",
+      "source": "Manual",
+      "url": "https://example.com/jobs/qa-05",
+      "workMode": "Onsite",
+      "salary": "",
+      "experienceLevel": "",
+      "postedAt": "2026-12-28",
+      "quality": "full",
+      "eligibility": "eligible",
+      "score": 99,
+      "coverage": 69,
+      "summary": "Synthetic decision-band test. Never apply.",
+      "requirements": [
+        {
+          "label": "Spring Boot",
+          "status": "match",
+          "evidence": "Verified experience"
+        }
+      ],
+      "recommendation": "QA fixture only. Exclude from pilot.",
+      "mock": true
+    },
+    {
+      "id": "qa-06",
+      "title": "QA 06 · Java Technical Lead",
+      "company": "Synthetic Employer 6",
+      "location": "Kuala Lumpur",
+      "source": "Manual",
+      "url": "https://example.com/jobs/qa-06",
+      "workMode": "Onsite",
+      "salary": "",
+      "experienceLevel": "",
+      "postedAt": "2026-12-28",
+      "quality": "unavailable",
+      "eligibility": "unknown",
+      "score": null,
+      "coverage": 0,
+      "summary": "Title only",
+      "requirements": [],
+      "recommendation": "QA fixture only. Exclude from pilot.",
+      "mock": true
+    }
+  ]
+}

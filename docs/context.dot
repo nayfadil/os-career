@@ -1,0 +1,27 @@
+digraph G {
+ graph [rankdir=TB, bgcolor="#F5F7FB", pad=.28, nodesep=.35, ranksep=.55, fontname="DejaVu Sans", fontsize=22, labelloc=t, label="OS CAREER  |  FRONTEND-FIRST SYSTEM"];
+ node [shape=box, style="rounded,filled", color="#E0E7F0", fillcolor="#FFFFFF", fontcolor="#14233D", fontname="DejaVu Sans", fontsize=13, margin=".17,.12"];
+ edge [color="#7D8CA3", fontname="DejaVu Sans", fontsize=10, fontcolor="#475569", arrowsize=.7];
+ Candidate [label="Candidate\nVerified profile • preferences", fillcolor="#EAF1FF", color="#1D4ED8"];
+ Alerts [label="Job alert emails\nAuthorized read only"];
+ Emp [label="Permitted job / employer pages\nPublic or authorized detail"];
+ Heca [label="Heca / ChatGPT\nDiscover • enrich • analyze\nFull / partial / unavailable", fillcolor="#14233D", fontcolor="white", color="#14233D"];
+ Manual [label="Manual job entry\nTitle • source • description"];
+ Export [label="Validated handoff\nJSON / private Sheet export",fillcolor="#EAF1FF", color="#1D4ED8"];
+ UI [label="OS Career frontend\nOverview • Radar • Detail\nApplications • Profile • Sources",fillcolor="#1D4ED8", color="#1D4ED8", fontcolor="white"];
+ Local [label="Demo: browser storage\nMVP: private, authenticated data store", shape=cylinder];
+ Apply [label="Original job portal / employer\nUser reviews and applies"];
+ Candidate -> Heca [label=" confirmed facts"];
+ Alerts -> Heca;
+ Emp -> Heca;
+ Heca -> Export [label=" structured records"];
+ Export -> UI [label=" validated import"];
+ Manual -> UI;
+ Candidate -> UI [label=" review / update", constraint=false];
+ UI -> Local [dir=both,label=" state"];
+ UI -> Apply [label=" external link"];
+ UI -> Heca [label=" feedback export", style=dashed, constraint=false];
+ {rank=same; Candidate;Alerts;Emp}
+ {rank=same; Export;Manual}
+ {rank=same; Local;Apply}
+}

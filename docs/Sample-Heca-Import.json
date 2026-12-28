@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "jobs": [
+    {
+      "id": "manual:sample-job",
+      "title": "Technical Lead — Payments",
+      "company": "Example Employer",
+      "location": "Malaysia",
+      "source": "Manual",
+      "workMode": "Hybrid",
+      "postedAt": "2026-12-28",
+      "quality": "partial",
+      "eligibility": "unknown",
+      "score": null,
+      "coverage": 35,
+      "summary": "Example alert summary only. Confirm the employer job description.",
+      "requirements": [
+        {
+          "label": "Technical leadership",
+          "status": "unknown",
+          "evidence": "Full description and candidate leadership evidence not confirmed."
+        }
+      ],
+      "recommendation": "Obtain permitted job details before scoring.",
+      "mock": true,
+      "salary": "",
+      "experienceLevel": ""
+    }
+  ]
+}
