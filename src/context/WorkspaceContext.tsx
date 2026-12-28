@@ -6,8 +6,15 @@ import React, {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
+import {
+  requestGmailReadonlyToken,
+  revokeGmailAccessToken,
+  verifyGmailMailbox,
+} from "@/lib/gmailClient";
+import { candidatesToSchemaVersion1Json } from "@/lib/gmailExtractor";
 import {
   applyImportPreview,
   getLocalDateIso,
@@ -15,9 +22,12 @@ import {
   sanitizeHttpsUrlWithInfo,
   stageLabel,
 } from "@/lib/jobService";
-import { INITIAL_WORKSPACE } from "@/lib/seedData";
+import { INITIAL_WORKSPACE, createEmptyWorkspace } from "@/lib/seedData";
 import {
   clearPersistedWorkspace,
+  getStorageKeyForOwner,
+  hasStoredWorkspaceForOwner,
+  linkGuestWorkspaceToAccount,
   loadWorkspace,
   saveWorkspace,
   serializeWorkspaceBackup,
@@ -30,10 +40,13 @@ import {
 } from "@/lib/trialMetrics";
 import type {
   ApplicationStage,
+  AuthSessionResponse,
   BackupPreview,
   CandidateProfile,
   EvidenceItem,
   FeedbackReason,
+  GmailExtractedCandidate,
+  GmailScanResult,
   ImportPreviewResult,
   ImportSummary,
   JobOpportunity,
@@ -61,12 +74,42 @@ export interface TrialBatchMetaInput {
   extractedLinks: number;
   confirmedCorrectLinks: number;
   duplicateCount?: number;
+  rejectedLinks?: number;
+  scannedMessageDigests?: string[];
   notes?: string;
+}
+
+export interface PendingAccountLink {
+  ownerKey: string;
+  email: string;
+  guestJobCount: number;
 }
 
 interface WorkspaceContextValue {
   state: WorkspaceState;
   isLoading: boolean;
+  authSession: AuthSessionResponse;
+  activeOwnerKey: string | null;
+  pendingAccountLink: PendingAccountLink | null;
+  exportGuestBackup: () => void;
+  linkGuestToAccount: () => { ok: boolean; error?: string };
+  startEmptyAccountWorkspace: () => void;
+  signOutGoogle: () => Promise<void>;
+  gmailAccessToken: string | null;
+  gmailVerifiedEmail: string | null;
+  gmailAuthError: string | null;
+  gmailRevokeWarning: string | null;
+  gmailConnecting: boolean;
+  sessionGeneration: number;
+  connectGmail: () => Promise<boolean>;
+  disconnectGmail: () => Promise<void>;
+  clearGmailTokenMemory: (reason?: string) => void;
+  registerGmailScanController: (controller: AbortController | null) => void;
+  commitGmailCandidates: (
+    selectedCandidates: GmailExtractedCandidate[],
+    scanResult: GmailScanResult,
+    manuallyConfirmedValidLinks: number
+  ) => ImportSummary;
   storageError: string | null;
   corruptedRaw: string | null;
   dismissStorageError: () => void;
@@ -129,6 +172,13 @@ interface WorkspaceContextValue {
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
 
+const DEFAULT_AUTH_SESSION: AuthSessionResponse = {
+  authenticated: false,
+  configured: false,
+  user: null,
+  googleClientIdConfigured: false,
+};
+
 function downloadJsonFile(content: string, filename: string) {
   const blob = new Blob([content], { type: "application/json" });
   const url = URL.createObjectURL(blob);
@@ -142,18 +192,119 @@ function downloadJsonFile(content: string, filename: string) {
 export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<WorkspaceState>(() => structuredClone(INITIAL_WORKSPACE));
   const [isLoading, setIsLoading] = useState(true);
+  const [authSession, setAuthSession] = useState<AuthSessionResponse>(DEFAULT_AUTH_SESSION);
+  const [activeOwnerKey, setActiveOwnerKey] = useState<string | null>(null);
+  const [pendingAccountLink, setPendingAccountLink] = useState<PendingAccountLink | null>(null);
+  const [gmailAccessToken, setGmailAccessToken] = useState<string | null>(null);
+  const [gmailVerifiedEmail, setGmailVerifiedEmail] = useState<string | null>(null);
+  const [gmailAuthError, setGmailAuthError] = useState<string | null>(null);
+  const [gmailRevokeWarning, setGmailRevokeWarning] = useState<string | null>(null);
+  const [gmailConnecting, setGmailConnecting] = useState(false);
+  const [sessionGeneration, setSessionGeneration] = useState(0);
+
   const [storageError, setStorageError] = useState<string | null>(null);
   const [corruptedRaw, setCorruptedRaw] = useState<string | null>(null);
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState("");
 
+  const activeOwnerKeyRef = useRef<string | null>(null);
+  const sessionGenRef = useRef(0);
+  const gmailScanAbortRef = useRef<AbortController | null>(null);
+
+  const registerGmailScanController = useCallback((controller: AbortController | null) => {
+    gmailScanAbortRef.current = controller;
+  }, []);
+
+  const clearGmailTokenMemory = useCallback((reason?: string) => {
+    if (gmailScanAbortRef.current) {
+      gmailScanAbortRef.current.abort();
+      gmailScanAbortRef.current = null;
+    }
+    setGmailAccessToken(null);
+    setGmailVerifiedEmail(null);
+    if (reason) {
+      setGmailAuthError(reason);
+    }
+  }, []);
+
+  // Load auth session and matching owner-scoped workspace on mount
   useEffect(() => {
-    const loaded = loadWorkspace();
-    setState(loaded.state);
-    if (loaded.error) setStorageError(loaded.error);
-    if (loaded.corruptedRaw) setCorruptedRaw(loaded.corruptedRaw);
-    setIsLoading(false);
+    let cancelled = false;
+
+    async function bootstrap() {
+      let nextSession: AuthSessionResponse = DEFAULT_AUTH_SESSION;
+      try {
+        const res = await fetch("/api/auth/session", { cache: "no-store" });
+        if (res.ok) {
+          nextSession = (await res.json()) as AuthSessionResponse;
+        }
+      } catch {
+        // Offline or local-only fallback
+      }
+
+      if (cancelled) return;
+
+      setAuthSession(nextSession);
+
+      if (nextSession.authenticated && nextSession.user) {
+        const ownerKey = nextSession.user.ownerKey;
+        activeOwnerKeyRef.current = ownerKey;
+        setActiveOwnerKey(ownerKey);
+
+        const accountExists = hasStoredWorkspaceForOwner(ownerKey);
+        const guestExists = hasStoredWorkspaceForOwner(null);
+
+        if (!accountExists && guestExists) {
+          const guestPreview = loadWorkspace(undefined, null);
+          setPendingAccountLink({
+            ownerKey,
+            email: nextSession.user.email,
+            guestJobCount: guestPreview.state.jobs.length,
+          });
+          setState(createEmptyWorkspace());
+          setStorageError(null);
+          setCorruptedRaw(null);
+        } else {
+          const loaded = loadWorkspace(undefined, ownerKey);
+          setState(loaded.state);
+          setStorageError(loaded.error);
+          setCorruptedRaw(loaded.corruptedRaw);
+          setPendingAccountLink(null);
+        }
+      } else {
+        activeOwnerKeyRef.current = null;
+        setActiveOwnerKey(null);
+        setPendingAccountLink(null);
+        const loaded = loadWorkspace(undefined, null);
+        setState(loaded.state);
+        setStorageError(loaded.error);
+        setCorruptedRaw(loaded.corruptedRaw);
+      }
+
+      setIsLoading(false);
+    }
+
+    bootstrap();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Cross-tab storage guard for the currently active owner only
+  useEffect(() => {
+    const onStorage = (ev: StorageEvent) => {
+      const expectedKey = getStorageKeyForOwner(activeOwnerKeyRef.current);
+      if (ev.key !== expectedKey) return;
+      const reloaded = loadWorkspace(undefined, activeOwnerKeyRef.current);
+      setState(reloaded.state);
+      setStorageError(reloaded.error);
+      setCorruptedRaw(reloaded.corruptedRaw);
+      setSelectedJobId(null);
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
   }, []);
 
   const notify = useCallback((msg: string) => {
@@ -173,9 +324,10 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
 
   const commit = useCallback((updater: (prev: WorkspaceState) => WorkspaceState): boolean => {
     let writeOk = true;
+    const owner = activeOwnerKeyRef.current;
     setState((prev) => {
       const next = updater(prev);
-      const err = saveWorkspace(next);
+      const err = saveWorkspace(next, undefined, owner);
       if (err) {
         setStorageError(err);
         writeOk = false;
@@ -187,6 +339,185 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     });
     return writeOk;
   }, []);
+
+  const exportGuestBackup = useCallback(() => {
+    const guest = loadWorkspace(undefined, null);
+    const json = serializeWorkspaceBackup(guest.state);
+    downloadJsonFile(json, `os-career-guest-backup-${localTodayIso}.json`);
+    notify("Guest workspace backup downloaded.");
+  }, [localTodayIso, notify]);
+
+  const linkGuestToAccount = useCallback((): { ok: boolean; error?: string } => {
+    const pending = pendingAccountLink;
+    if (!pending) return { ok: false, error: "No pending account link." };
+    const result = linkGuestWorkspaceToAccount(pending.ownerKey);
+    if (result.error || !result.state) {
+      setStorageError(result.error || "Could not link guest workspace.");
+      return { ok: false, error: result.error || "Could not link guest workspace." };
+    }
+    setState(result.state);
+    setPendingAccountLink(null);
+    setStorageError(null);
+    notify("Existing local workspace copied to your Google account workspace.");
+    return { ok: true };
+  }, [notify, pendingAccountLink]);
+
+  const startEmptyAccountWorkspace = useCallback(() => {
+    const pending = pendingAccountLink;
+    if (!pending) return;
+    const empty = createEmptyWorkspace();
+    const err = saveWorkspace(empty, undefined, pending.ownerKey);
+    if (err) {
+      setStorageError(err);
+      return;
+    }
+    setState(empty);
+    setPendingAccountLink(null);
+    setStorageError(null);
+    notify("Started an empty workspace for this Google account. Your guest workspace remains untouched.");
+  }, [notify, pendingAccountLink]);
+
+  const signOutGoogle = useCallback(async () => {
+    // Abort any running Gmail scan and advance session generation immediately
+    sessionGenRef.current += 1;
+    setSessionGeneration(sessionGenRef.current);
+    if (gmailScanAbortRef.current) {
+      gmailScanAbortRef.current.abort();
+      gmailScanAbortRef.current = null;
+    }
+
+    const tokenToRevoke = gmailAccessToken;
+    setGmailAccessToken(null);
+    setGmailVerifiedEmail(null);
+    setGmailAuthError(null);
+    setGmailRevokeWarning(null);
+    setSelectedJobId(null);
+    setPendingAccountLink(null);
+
+    if (tokenToRevoke) {
+      await revokeGmailAccessToken(tokenToRevoke).catch(() => undefined);
+    }
+
+    try {
+      await fetch("/api/auth/signout", { method: "POST" });
+    } catch {
+      // Clear local state even if network request fails
+    }
+
+    activeOwnerKeyRef.current = null;
+    setActiveOwnerKey(null);
+    setAuthSession((prev) => ({
+      authenticated: false,
+      configured: prev.configured,
+      googleClientIdConfigured: prev.googleClientIdConfigured,
+      user: null,
+    }));
+
+    const guest = loadWorkspace(undefined, null);
+    setState(guest.state);
+    setStorageError(guest.error);
+    setCorruptedRaw(guest.corruptedRaw);
+    notify("Signed out. Switched back to your local guest workspace.");
+  }, [gmailAccessToken, notify]);
+
+  const connectGmail = useCallback(async (): Promise<boolean> => {
+    if (!authSession.authenticated || !authSession.user) {
+      setGmailAuthError("Sign in with Google first before requesting read-only Gmail access.");
+      return false;
+    }
+
+    const clientId = (process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID ?? "").trim();
+    if (!clientId) {
+      setGmailAuthError(
+        "Google Client ID is not configured in this local environment. See docs/Google-Cloud-Setup-Guide.md."
+      );
+      return false;
+    }
+
+    const genAtStart = sessionGenRef.current;
+    const expectedEmail = authSession.user.email;
+
+    setGmailConnecting(true);
+    setGmailAuthError(null);
+    setGmailRevokeWarning(null);
+
+    try {
+      const tokenResult = await requestGmailReadonlyToken(clientId, expectedEmail);
+
+      // Discard stale response if user signed out or switched accounts during consent
+      if (sessionGenRef.current !== genAtStart) {
+        await revokeGmailAccessToken(tokenResult.accessToken).catch(() => undefined);
+        return false;
+      }
+
+      let verified: { mailboxEmail: string };
+      try {
+        verified = await verifyGmailMailbox(tokenResult.accessToken, expectedEmail);
+      } catch (verifyErr) {
+        await revokeGmailAccessToken(tokenResult.accessToken).catch(() => undefined);
+        if (sessionGenRef.current === genAtStart) {
+          setGmailAccessToken(null);
+          setGmailVerifiedEmail(null);
+          setGmailAuthError(
+            verifyErr instanceof Error ? verifyErr.message : "Gmail mailbox verification failed."
+          );
+        }
+        return false;
+      }
+
+      if (sessionGenRef.current !== genAtStart) {
+        await revokeGmailAccessToken(tokenResult.accessToken).catch(() => undefined);
+        return false;
+      }
+
+      setGmailAccessToken(tokenResult.accessToken);
+      setGmailVerifiedEmail(verified.mailboxEmail);
+      notify(`Connected read-only Gmail access for ${verified.mailboxEmail}.`);
+      return true;
+    } catch (err) {
+      if (sessionGenRef.current === genAtStart) {
+        setGmailAuthError(
+          err instanceof Error ? err.message : "Could not connect read-only Gmail access."
+        );
+      }
+      return false;
+    } finally {
+      if (sessionGenRef.current === genAtStart) {
+        setGmailConnecting(false);
+      }
+    }
+  }, [authSession.authenticated, authSession.user, notify]);
+
+  const disconnectGmail = useCallback(async () => {
+    if (gmailScanAbortRef.current) {
+      gmailScanAbortRef.current.abort();
+      gmailScanAbortRef.current = null;
+    }
+
+    const tokenToRevoke = gmailAccessToken;
+    setGmailAccessToken(null);
+    setGmailVerifiedEmail(null);
+    setGmailAuthError(null);
+
+    if (!tokenToRevoke) {
+      notify("Gmail connection cleared.");
+      return;
+    }
+
+    const res = await revokeGmailAccessToken(tokenToRevoke);
+    if (!res.ok) {
+      setGmailRevokeWarning(
+        res.message ||
+          "Local Gmail token was cleared, but Google token revocation could not be confirmed. Review permissions in your Google Account."
+      );
+      notify("Gmail token cleared locally. Check Google Account permissions to confirm revocation.");
+    } else {
+      setGmailRevokeWarning(null);
+      notify(
+        "Gmail disconnected and token revoked. Already imported jobs remain in your local workspace."
+      );
+    }
+  }, [gmailAccessToken, notify]);
 
   const addManualJob = useCallback(
     (input: ManualJobInput): { ok: boolean; error?: string } => {
@@ -507,6 +838,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
           (batchMeta.alertEmailsExamined > 0 ||
             batchMeta.extractedLinks > 0 ||
             (batchMeta.duplicateCount ?? 0) > 0 ||
+            (batchMeta.rejectedLinks ?? 0) > 0 ||
+            (batchMeta.scannedMessageDigests?.length ?? 0) > 0 ||
             importedRoles.some((r) => !r.mock))
             ? recordTrialBatch(
                 prev.trial,
@@ -516,6 +849,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
                   extractedLinks: batchMeta.extractedLinks,
                   confirmedCorrectLinks: batchMeta.confirmedCorrectLinks,
                   duplicateCount: batchMeta.duplicateCount ?? 0,
+                  rejectedLinks: batchMeta.rejectedLinks ?? 0,
+                  scannedMessageDigests: batchMeta.scannedMessageDigests,
                   roles: importedRoles,
                   notes: batchMeta.notes,
                 },
@@ -538,6 +873,30 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       return { added, updated, unchanged, importedAt, sourceLabel: preview.sourceLabel };
     },
     [commit, notify, state.jobs, state.profile.revision]
+  );
+
+  const commitGmailCandidates = useCallback(
+    (
+      selectedCandidates: GmailExtractedCandidate[],
+      scanResult: GmailScanResult,
+      manuallyConfirmedValidLinks: number
+    ): ImportSummary => {
+      const json = candidatesToSchemaVersion1Json(selectedCandidates);
+      const preview = previewFlexibleImport(json, state.jobs, "Gmail manual scan");
+      return commitImportPreview(preview, {
+        sourceType: "email_alerts",
+        alertEmailsExamined: scanResult.stats.emailsInspected,
+        extractedLinks: scanResult.stats.extractedLinks,
+        confirmedCorrectLinks: Math.max(0, Math.floor(manuallyConfirmedValidLinks)),
+        duplicateCount: scanResult.stats.duplicateLinks,
+        rejectedLinks: scanResult.stats.rejectedLinks,
+        scannedMessageDigests: scanResult.scannedMessageDigests,
+        notes: scanResult.stats.truncatedByCap
+          ? "Manual Gmail scan (capped; narrowed filter recommended for remaining alerts)"
+          : "Manual Gmail job alert scan",
+      });
+    },
+    [commitImportPreview, state.jobs]
   );
 
   const exportWorkspace = useCallback(() => {
@@ -602,7 +961,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   );
 
   const clearWorkspace = useCallback(() => {
-    const res = clearPersistedWorkspace();
+    const res = clearPersistedWorkspace(undefined, activeOwnerKeyRef.current);
     setState(res.state);
     setSelectedJobId(null);
     setCorruptedRaw(null);
@@ -610,7 +969,11 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       setStorageError(res.error);
     } else {
       setStorageError(null);
-      notify("Workspace cleared. Legacy demo keys removed.");
+      notify(
+        activeOwnerKeyRef.current
+          ? "Account workspace cleared. Guest workspace remains separate."
+          : "Workspace cleared. Legacy demo keys removed."
+      );
     }
   }, [notify]);
 
@@ -709,6 +1072,24 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     () => ({
       state,
       isLoading,
+      authSession,
+      activeOwnerKey,
+      pendingAccountLink,
+      exportGuestBackup,
+      linkGuestToAccount,
+      startEmptyAccountWorkspace,
+      signOutGoogle,
+      gmailAccessToken,
+      gmailVerifiedEmail,
+      gmailAuthError,
+      gmailRevokeWarning,
+      gmailConnecting,
+      sessionGeneration,
+      connectGmail,
+      disconnectGmail,
+      clearGmailTokenMemory,
+      registerGmailScanController,
+      commitGmailCandidates,
       storageError,
       corruptedRaw,
       dismissStorageError: () => setStorageError(null),
@@ -753,6 +1134,24 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     [
       state,
       isLoading,
+      authSession,
+      activeOwnerKey,
+      pendingAccountLink,
+      exportGuestBackup,
+      linkGuestToAccount,
+      startEmptyAccountWorkspace,
+      signOutGoogle,
+      gmailAccessToken,
+      gmailVerifiedEmail,
+      gmailAuthError,
+      gmailRevokeWarning,
+      gmailConnecting,
+      sessionGeneration,
+      connectGmail,
+      disconnectGmail,
+      clearGmailTokenMemory,
+      registerGmailScanController,
+      commitGmailCandidates,
       storageError,
       corruptedRaw,
       exportCorruptedRaw,

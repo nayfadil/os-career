@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useMemo, useRef, useState } from "react";
+import { GmailIntegrationPanel } from "@/components/GmailIntegrationPanel";
 import { useWorkspace } from "@/context/WorkspaceContext";
 import { buildJobDiscoveryPrompt } from "@/lib/jobService";
 import { SAMPLE_HECA_JSON } from "@/lib/seedData";
@@ -235,6 +236,8 @@ export default function SourcesPage() {
           </button>
         </div>
       </div>
+
+      <GmailIntegrationPanel />
 
       {showDiscoveryPrompt && (
         <section className="panel panel-pad" style={{ marginBottom: 20 }} aria-labelledby="discovery-prompt-heading">

@@ -903,6 +903,28 @@ export function applyImportPreview(
         }
       }
 
+      const qualityRank: Record<JobQuality, number> = {
+        unavailable: 0,
+        partial: 1,
+        full: 2,
+      };
+      const isWeakerUnassessedReimport =
+        incoming.score === null &&
+        (current.score !== null ||
+          qualityRank[current.quality] > qualityRank[incoming.quality] ||
+          (current.summary.length > incoming.summary.length && incoming.requirements.length === 0));
+
+      if (isWeakerUnassessedReimport) {
+        nextJobs[idx] = {
+          ...current,
+          importedAt: nowIso,
+          url: current.url ?? incoming.url,
+          urlFallbackWarning: current.url ? current.urlFallbackWarning : incoming.urlFallbackWarning,
+        };
+        updated += 1;
+        continue;
+      }
+
       nextJobs[idx] = {
         ...incoming,
         id: current.id,

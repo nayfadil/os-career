@@ -15,7 +15,7 @@ import type {
   TrialState,
   WorkspaceBackupEnvelope,
   WorkspaceState,
-} from "../types/career";
+} from "../types/career.ts";
 
 export const STORAGE_KEY = "os-career-workspace-v2";
 export const LEGACY_KEYS = ["os-career-prototype-v1", "nukta-career-prototype-v1"];
@@ -45,6 +45,14 @@ export interface LoadWorkspaceResult {
   state: WorkspaceState;
   error: string | null;
   corruptedRaw: string | null;
+  exists: boolean;
+}
+
+export function getStorageKeyForOwner(ownerKey: string | null = null): string {
+  if (!ownerKey || !ownerKey.trim()) {
+    return STORAGE_KEY;
+  }
+  return `${STORAGE_KEY}::acct::${ownerKey.trim()}`;
 }
 
 function getDefaultStorage(): StorageLike | null {
@@ -53,6 +61,18 @@ function getDefaultStorage(): StorageLike | null {
     return window.localStorage;
   } catch {
     return null;
+  }
+}
+
+export function hasStoredWorkspaceForOwner(
+  ownerKey: string | null,
+  storage: StorageLike | null = getDefaultStorage()
+): boolean {
+  if (!storage) return false;
+  try {
+    return storage.getItem(getStorageKeyForOwner(ownerKey)) !== null;
+  } catch {
+    return false;
   }
 }
 
@@ -182,6 +202,9 @@ function normalizeTrial(raw: Partial<TrialState> | undefined): TrialState {
       typeof raw.lastHecaProfileCopyAt === "string" ? raw.lastHecaProfileCopyAt : null,
     lastDiscoveryPromptCopyAt:
       typeof raw.lastDiscoveryPromptCopyAt === "string" ? raw.lastDiscoveryPromptCopyAt : null,
+    scannedMessageIds: Array.isArray(raw.scannedMessageIds)
+      ? raw.scannedMessageIds.filter((x): x is string => typeof x === "string" && x.length > 0)
+      : [],
     batches: Array.isArray(raw.batches) ? raw.batches : [],
     firstSeenQuality:
       raw.firstSeenQuality && typeof raw.firstSeenQuality === "object"
@@ -205,24 +228,33 @@ export function normalizeWorkspaceState(raw: Partial<WorkspaceState>): Workspace
 }
 
 /**
- * Loads the persisted workspace.
- * On read/parse failure, does NOT overwrite storage or load sample data silently;
- * returns an empty safe workspace alongside the error and raw text for recovery.
- * Respects `cleared: true` so legacy keys cannot repopulate a cleared workspace.
+ * Loads the persisted workspace strictly scoped to `ownerKey` (null = local guest).
+ * Signed-in accounts NEVER inherit legacy guest keys or sample data automatically.
+ * On read/parse failure, preserves raw data without loading sample data over it.
  */
-export function loadWorkspace(storage: StorageLike | null = getDefaultStorage()): LoadWorkspaceResult {
+export function loadWorkspace(
+  storage: StorageLike | null = getDefaultStorage(),
+  ownerKey: string | null = null
+): LoadWorkspaceResult {
   if (!storage) {
-    return { state: structuredClone(INITIAL_WORKSPACE), error: null, corruptedRaw: null };
+    return {
+      state: ownerKey ? createEmptyWorkspace() : structuredClone(INITIAL_WORKSPACE),
+      error: null,
+      corruptedRaw: null,
+      exists: false,
+    };
   }
 
+  const targetKey = getStorageKeyForOwner(ownerKey);
   let primaryRaw: string | null = null;
   try {
-    primaryRaw = storage.getItem(STORAGE_KEY);
+    primaryRaw = storage.getItem(targetKey);
   } catch (err) {
     return {
       state: createEmptyWorkspace(),
       error: `Browser storage could not be read (${err instanceof Error ? err.message : "access error"}). Sample data was not loaded over your storage.`,
       corruptedRaw: null,
+      exists: false,
     };
   }
 
@@ -236,17 +268,29 @@ export function loadWorkspace(storage: StorageLike | null = getDefaultStorage())
         state: normalizeWorkspaceState(parsed),
         error: null,
         corruptedRaw: null,
+        exists: true,
       };
     } catch (err) {
       return {
         state: createEmptyWorkspace(),
         error: `Saved workspace data could not be parsed (${err instanceof Error ? err.message : "invalid JSON"}). Your raw stored record has been preserved without loading sample data over it.`,
         corruptedRaw: primaryRaw,
+        exists: true,
       };
     }
   }
 
-  // Only migrate from legacy keys when no primary key exists at all
+  // Signed-in accounts do NOT auto-migrate legacy keys or auto-seed sample data
+  if (ownerKey) {
+    return {
+      state: createEmptyWorkspace(),
+      error: null,
+      corruptedRaw: null,
+      exists: false,
+    };
+  }
+
+  // Guest mode only: migrate legacy keys when primary guest key is absent
   for (const legacyKey of LEGACY_KEYS) {
     try {
       const legacyRaw = storage.getItem(legacyKey);
@@ -255,24 +299,30 @@ export function loadWorkspace(storage: StorageLike | null = getDefaultStorage())
       if (parsed && Array.isArray(parsed.jobs) && parsed.profile) {
         const migrated = normalizeWorkspaceState(parsed);
         storage.setItem(STORAGE_KEY, JSON.stringify(migrated));
-        return { state: migrated, error: null, corruptedRaw: null };
+        return { state: migrated, error: null, corruptedRaw: null, exists: true };
       }
     } catch {
       // Ignore corrupt legacy keys when primary is absent
     }
   }
 
-  return { state: structuredClone(INITIAL_WORKSPACE), error: null, corruptedRaw: null };
+  return {
+    state: structuredClone(INITIAL_WORKSPACE),
+    error: null,
+    corruptedRaw: null,
+    exists: false,
+  };
 }
 
 export function saveWorkspace(
   state: WorkspaceState,
-  storage: StorageLike | null = getDefaultStorage()
+  storage: StorageLike | null = getDefaultStorage(),
+  ownerKey: string | null = null
 ): string | null {
   if (!storage) return null;
   try {
     const serialized = JSON.stringify(state);
-    storage.setItem(STORAGE_KEY, serialized);
+    storage.setItem(getStorageKeyForOwner(ownerKey), serialized);
     return null;
   } catch (err) {
     return `Could not write to browser storage (${err instanceof Error ? err.message : "quota or access error"}). Your previous persisted workspace was kept intact. Export a backup copy before closing this tab.`;
@@ -280,19 +330,45 @@ export function saveWorkspace(
 }
 
 /**
- * Clears the workspace cleanly and removes legacy keys so refreshing
- * can never repopulate old demo data.
+ * Copies the existing guest workspace into a signed-in account's owner-scoped key.
+ * Preserves the original guest workspace if the copy fails.
+ */
+export function linkGuestWorkspaceToAccount(
+  ownerKey: string,
+  storage: StorageLike | null = getDefaultStorage()
+): { state: WorkspaceState | null; error: string | null } {
+  if (!ownerKey || !storage) {
+    return { state: null, error: "Account owner key and browser storage are required." };
+  }
+  const guest = loadWorkspace(storage, null);
+  if (guest.error) {
+    return { state: null, error: guest.error };
+  }
+  const cloned = normalizeWorkspaceState(structuredClone(guest.state));
+  const writeErr = saveWorkspace(cloned, storage, ownerKey);
+  if (writeErr) {
+    return { state: null, error: writeErr };
+  }
+  return { state: cloned, error: null };
+}
+
+/**
+ * Clears the workspace strictly for `ownerKey`.
+ * Removes legacy keys only when clearing guest mode.
  */
 export function clearPersistedWorkspace(
-  storage: StorageLike | null = getDefaultStorage()
+  storage: StorageLike | null = getDefaultStorage(),
+  ownerKey: string | null = null
 ): { state: WorkspaceState; error: string | null } {
   const empty = createEmptyWorkspace();
   if (!storage) return { state: empty, error: null };
   try {
-    for (const legacyKey of LEGACY_KEYS) {
-      storage.removeItem(legacyKey);
+    if (!ownerKey) {
+      for (const legacyKey of LEGACY_KEYS) {
+        storage.removeItem(legacyKey);
+      }
     }
-    storage.setItem(STORAGE_KEY, JSON.stringify(empty));
+    storage.setItem(getStorageKeyForOwner(ownerKey), JSON.stringify(empty));
     return { state: empty, error: null };
   } catch (err) {
     return {
@@ -354,7 +430,6 @@ export function parseAndPreviewBackup(rawText: string): BackupPreview {
     workspaceRaw = obj.workspace as Partial<WorkspaceState>;
     if (typeof obj.exportedAt === "string") exportedAt = obj.exportedAt;
   } else if (obj.schemaVersion === 1 && obj.profile && Array.isArray(obj.jobs)) {
-    // Backward compatibility with v0.3.0 workspace exports
     workspaceRaw = obj as Partial<WorkspaceState>;
     if (typeof obj.exportedAt === "string") exportedAt = obj.exportedAt;
   } else if (obj.schemaVersion === 1 && Array.isArray(obj.jobs) && !obj.profile) {

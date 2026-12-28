@@ -1,0 +1,633 @@
+"use client";
+
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useWorkspace } from "@/context/WorkspaceContext";
+import { GmailClientError, scanGmailJobAlerts } from "@/lib/gmailClient";
+import type {
+  AlertSenderKey,
+  GmailScanResult,
+  ImportSummary,
+} from "@/types/career";
+
+const SENDER_OPTIONS: Array<{ key: AlertSenderKey; label: string }> = [
+  { key: "linkedin", label: "LinkedIn alerts" },
+  { key: "jobstreet", label: "JobStreet / SEEK alerts" },
+  { key: "indeed", label: "Indeed alerts" },
+  { key: "glassdoor", label: "Glassdoor alerts" },
+];
+
+export function GmailIntegrationPanel() {
+  const {
+    state,
+    authSession,
+    pendingAccountLink,
+    exportGuestBackup,
+    linkGuestToAccount,
+    startEmptyAccountWorkspace,
+    signOutGoogle,
+    gmailAccessToken,
+    gmailVerifiedEmail,
+    gmailAuthError,
+    gmailRevokeWarning,
+    gmailConnecting,
+    sessionGeneration,
+    connectGmail,
+    disconnectGmail,
+    clearGmailTokenMemory,
+    registerGmailScanController,
+    commitGmailCandidates,
+    notify,
+  } = useWorkspace();
+
+  const [days, setDays] = useState(7);
+  const [maxMessages, setMaxMessages] = useState(25);
+  const [selectedSenders, setSelectedSenders] = useState<AlertSenderKey[]>([
+    "linkedin",
+    "jobstreet",
+    "indeed",
+    "glassdoor",
+  ]);
+  const [gmailLabel, setGmailLabel] = useState("");
+  const [recruiterSender, setRecruiterSender] = useState("");
+
+  const [scanning, setScanning] = useState(false);
+  const [scanProgressText, setScanProgressText] = useState<string | null>(null);
+  const [scanError, setScanError] = useState<string | null>(null);
+  const [scanResult, setScanResult] = useState<GmailScanResult | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Record<string, boolean>>({});
+  const [manualConfirmedInput, setManualConfirmedInput] = useState("0");
+  const [lastGmailImport, setLastGmailImport] = useState<ImportSummary | null>(null);
+  const [authUrlNotice, setAuthUrlNotice] = useState<string | null>(null);
+
+  const localAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const authErr = params.get("authError");
+    if (authErr) {
+      setAuthUrlNotice(authErr);
+    }
+  }, []);
+
+  // Clear local scan preview whenever session generation changes (sign-out or account switch)
+  useEffect(() => {
+    setScanResult(null);
+    setScanProgressText(null);
+    setScanError(null);
+    setSelectedIds({});
+    setLastGmailImport(null);
+  }, [sessionGeneration]);
+
+  const toggleSender = (key: AlertSenderKey) => {
+    setSelectedSenders((prev) =>
+      prev.includes(key) ? prev.filter((item) => item !== key) : [...prev, key]
+    );
+  };
+
+  const selectedCandidates = useMemo(() => {
+    if (!scanResult) return [];
+    return scanResult.candidates.filter((c) => selectedIds[c.id]);
+  }, [scanResult, selectedIds]);
+
+  const startManagedScan = async () => {
+    if (!gmailAccessToken || !authSession.user) {
+      setScanError("Connect read-only Gmail access first.");
+      return;
+    }
+    if (selectedSenders.length === 0 && !gmailLabel.trim() && !recruiterSender.trim()) {
+      setScanError("Select at least one job alert sender, a Gmail label, or a recruiter sender.");
+      return;
+    }
+
+    const controller = new AbortController();
+    localAbortRef.current = controller;
+    registerGmailScanController(controller);
+    const genAtStart = sessionGeneration;
+
+    setScanning(true);
+    setScanError(null);
+    setScanResult(null);
+    setLastGmailImport(null);
+    setScanProgressText("Starting manual Gmail alert scan...");
+
+    try {
+      const result = await scanGmailJobAlerts({
+        accessToken: gmailAccessToken,
+        expectedEmail: authSession.user.email,
+        ownerKey: authSession.user.ownerKey,
+        filter: {
+          days,
+          senders: selectedSenders,
+          label: gmailLabel.trim(),
+          recruiterSender: recruiterSender.trim(),
+          maxMessages,
+        },
+        alreadyScannedDigests: state.trial.scannedMessageIds ?? [],
+        signal: controller.signal,
+        onProgress: (text) => setScanProgressText(text),
+      });
+
+      if (genAtStart !== sessionGeneration) return;
+
+      setScanResult(result);
+      const nextSelected: Record<string, boolean> = {};
+      for (const candidate of result.candidates) {
+        nextSelected[candidate.id] = true;
+      }
+      setSelectedIds(nextSelected);
+      setManualConfirmedInput("0");
+
+      if (result.stats.cancelled) {
+        setScanError("Scan cancelled. Partial results are shown below for review.");
+      }
+    } catch (err) {
+      if (genAtStart === sessionGeneration) {
+        const msg = err instanceof Error ? err.message : "Gmail scan failed.";
+        setScanError(msg);
+        if (err instanceof GmailClientError && err.code === "TOKEN_EXPIRED") {
+          clearGmailTokenMemory(msg);
+        }
+      }
+    } finally {
+      localAbortRef.current = null;
+      registerGmailScanController(null);
+      if (genAtStart === sessionGeneration) {
+        setScanning(false);
+        setScanProgressText(null);
+      }
+    }
+  };
+
+  const cancelManagedScan = () => {
+    localAbortRef.current?.abort();
+  };
+
+  const handleConfirmImport = () => {
+    if (!scanResult) return;
+    const confirmedLinks = Number(manualConfirmedInput) || 0;
+    const summary = commitGmailCandidates(selectedCandidates, scanResult, confirmedLinks);
+    setLastGmailImport(summary);
+    setScanResult(null);
+    setSelectedIds({});
+  };
+
+  const handleDiscardPreview = () => {
+    setScanResult(null);
+    setSelectedIds({});
+    setScanError(null);
+    notify("Gmail scan preview discarded. No workspace or trial counts were changed.");
+  };
+
+  return (
+    <section
+      className="panel panel-pad"
+      style={{ marginBottom: 20 }}
+      aria-labelledby="gmail-integration-heading"
+    >
+      <div className="section-head" style={{ marginBottom: 12 }}>
+        <div>
+          <h2 id="gmail-integration-heading">Google Sign-In &amp; Manual Gmail Job Alert Scan</h2>
+          <p className="small muted" style={{ marginTop: 4 }}>
+            Optional local-first integration. Sign-in protects account-specific browser storage; Gmail access is strictly read-only, requested only on click, and never runs in the background.
+          </p>
+        </div>
+        <span className="pill">
+          {authSession.authenticated && authSession.user
+            ? `Signed in: ${authSession.user.email}`
+            : "Local guest mode"}
+        </span>
+      </div>
+
+      {authUrlNotice && (
+        <div className="alert-banner alert-error" role="alert" style={{ marginBottom: 12 }}>
+          <div>
+            <strong>Google sign-in notice:</strong> {authUrlNotice}
+          </div>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => setAuthUrlNotice(null)}
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {!authSession.authenticated ? (
+        <div
+          style={{
+            padding: 14,
+            border: "1px solid var(--border)",
+            borderRadius: 10,
+            background: "var(--surface-soft)",
+          }}
+        >
+          <div className="badge-row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+            <div>
+              <strong>Continue locally or sign in with Google</strong>
+              <p className="small muted" style={{ marginTop: 4 }}>
+                {authSession.configured
+                  ? "Signing in scopes your browser workspace to your Google account and unlocks optional read-only Gmail alert scanning."
+                  : "Google sign-in is disabled in this environment (local OAuth environment variables are not set). All local features, Heca prompts, JSON/TSV imports, and backups work normally."}
+              </p>
+            </div>
+            <div className="badge-row">
+              {authSession.configured ? (
+                <a href="/api/auth/google/start" className="btn btn-primary">
+                  Sign in with Google
+                </a>
+              ) : (
+                <span className="pill">Google Auth Off (Local Mode)</span>
+              )}
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div style={{ display: "grid", gap: 14 }}>
+          <div
+            style={{
+              padding: 14,
+              border: "1px solid var(--border)",
+              borderRadius: 10,
+              background: "var(--surface-soft)",
+              display: "flex",
+              flexWrap: "wrap",
+              justifyContent: "space-between",
+              alignItems: "center",
+              gap: 10,
+            }}
+          >
+            <div>
+              <strong>Google Account: {authSession.user?.email}</strong>
+              <p className="small muted" style={{ marginTop: 4 }}>
+                Workspace storage is isolated to this account on this browser. Signing out clears in-memory Gmail tokens and returns to your separate local guest workspace.
+              </p>
+            </div>
+            <button type="button" className="btn btn-secondary" onClick={signOutGoogle}>
+              Sign out
+            </button>
+          </div>
+
+          {pendingAccountLink && (
+            <div className="alert-banner alert-warn" role="region" aria-label="First sign-in workspace choice">
+              <div>
+                <strong>Choose how to initialize your account workspace</strong>
+                <p className="small" style={{ marginTop: 4 }}>
+                  A local guest workspace ({pendingAccountLink.guestJobCount} jobs) already exists in this browser, while {pendingAccountLink.email} does not have an account workspace yet. Back up first if needed, then choose whether to copy your guest workspace or start empty.
+                </p>
+              </div>
+              <div className="badge-row" style={{ marginTop: 8 }}>
+                <button type="button" className="btn btn-secondary" onClick={exportGuestBackup}>
+                  1. Download guest backup
+                </button>
+                <button type="button" className="btn btn-primary" onClick={linkGuestToAccount}>
+                  Link existing guest workspace
+                </button>
+                <button type="button" className="btn btn-secondary" onClick={startEmptyAccountWorkspace}>
+                  Start empty account workspace
+                </button>
+              </div>
+            </div>
+          )}
+
+          {!pendingAccountLink && (
+            <div
+              style={{
+                padding: 14,
+                border: "1px solid var(--border)",
+                borderRadius: 10,
+              }}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  flexWrap: "wrap",
+                  justifyContent: "space-between",
+                  alignItems: "flex-start",
+                  gap: 10,
+                }}
+              >
+                <div style={{ maxWidth: 680 }}>
+                  <strong>Step 2: Read-Only Gmail Connection</strong>
+                  <p className="small muted" style={{ marginTop: 4 }}>
+                    Google&apos;s <code>gmail.readonly</code> scope grants read-only access across Gmail. OS Career only searches your selected job-alert senders or label during a manual scan, never sends, deletes, or marks mail as read, and keeps the short-lived access token in browser memory only (reloading the page may require reconnecting).
+                  </p>
+                  {gmailVerifiedEmail && (
+                    <p className="small" style={{ marginTop: 6, color: "var(--good)" }}>
+                      <strong>Connected mailbox:</strong> {gmailVerifiedEmail} (verified against signed-in account)
+                    </p>
+                  )}
+                </div>
+
+                <div className="badge-row">
+                  {!gmailAccessToken ? (
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={connectGmail}
+                      disabled={gmailConnecting}
+                    >
+                      {gmailConnecting ? "Connecting Gmail..." : "Connect Gmail (Read-Only)"}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={disconnectGmail}
+                      disabled={scanning}
+                    >
+                      Disconnect Gmail
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {gmailAuthError && (
+                <p className="small" style={{ color: "var(--bad)", marginTop: 8 }} role="alert">
+                  {gmailAuthError}
+                </p>
+              )}
+
+              {gmailRevokeWarning && (
+                <p className="small" style={{ color: "var(--warn)", marginTop: 8 }} role="alert">
+                  {gmailRevokeWarning}{" "}
+                  <a
+                    href="https://myaccount.google.com/permissions"
+                    target="_blank"
+                    rel="noreferrer noopener"
+                  >
+                    Manage Google Account permissions
+                  </a>
+                </p>
+              )}
+
+              <p className="small muted" style={{ marginTop: 8 }}>
+                Disconnecting revokes the in-memory Gmail token without deleting already imported jobs. Note: revoking a Google token may also revoke related grants under the same Google OAuth client. You can always review access at{" "}
+                <a
+                  href="https://myaccount.google.com/permissions"
+                  target="_blank"
+                  rel="noreferrer noopener"
+                >
+                  myaccount.google.com/permissions
+                </a>
+                .
+              </p>
+
+              {gmailAccessToken && (
+                <div style={{ marginTop: 14, paddingTop: 14, borderTop: "1px solid var(--border)" }}>
+                  <h3 style={{ marginBottom: 8 }}>Manual Alert Scan Filters</h3>
+                  <div className="form-grid" style={{ marginBottom: 10 }}>
+                    <label className="field">
+                      <span>Lookback window (days, 1 to 30)</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={30}
+                        value={days}
+                        onChange={(e) => setDays(Math.max(1, Math.min(30, Number(e.target.value) || 7)))}
+                        disabled={scanning}
+                      />
+                    </label>
+                    <label className="field">
+                      <span>Max emails per scan (1 to 50)</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={50}
+                        value={maxMessages}
+                        onChange={(e) =>
+                          setMaxMessages(Math.max(1, Math.min(50, Number(e.target.value) || 25)))
+                        }
+                        disabled={scanning}
+                      />
+                    </label>
+                    <label className="field">
+                      <span>Optional Gmail label (e.g. job-alerts)</span>
+                      <input
+                        type="text"
+                        value={gmailLabel}
+                        onChange={(e) => setGmailLabel(e.target.value)}
+                        placeholder="Optional label name"
+                        disabled={scanning}
+                      />
+                    </label>
+                    <label className="field">
+                      <span>Optional recruiter sender or domain</span>
+                      <input
+                        type="text"
+                        value={recruiterSender}
+                        onChange={(e) => setRecruiterSender(e.target.value)}
+                        placeholder="e.g. talent@example.com or example.com"
+                        disabled={scanning}
+                      />
+                    </label>
+                  </div>
+
+                  <div className="badge-row" style={{ marginBottom: 12 }}>
+                    {SENDER_OPTIONS.map((opt) => (
+                      <label key={opt.key} className="checkbox-row">
+                        <input
+                          type="checkbox"
+                          checked={selectedSenders.includes(opt.key)}
+                          onChange={() => toggleSender(opt.key)}
+                          disabled={scanning}
+                        />
+                        <span>{opt.label}</span>
+                      </label>
+                    ))}
+                  </div>
+
+                  <div className="badge-row">
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={startManagedScan}
+                      disabled={scanning}
+                    >
+                      {scanning ? "Scanning Gmail alerts..." : "Scan Gmail alerts"}
+                    </button>
+                    {scanning && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={cancelManagedScan}
+                      >
+                        Cancel scan
+                      </button>
+                    )}
+                  </div>
+
+                  {scanProgressText && (
+                    <p className="small muted" style={{ marginTop: 8 }} aria-live="polite">
+                      {scanProgressText}
+                    </p>
+                  )}
+
+                  {scanError && (
+                    <p className="small" style={{ color: "var(--bad)", marginTop: 8 }} role="alert">
+                      {scanError}
+                    </p>
+                  )}
+
+                  {lastGmailImport && (
+                    <p className="small" style={{ color: "var(--good)", marginTop: 8 }} role="status">
+                      Imported from Gmail scan: {lastGmailImport.added} added, {lastGmailImport.updated} updated, {lastGmailImport.unchanged} unchanged.
+                    </p>
+                  )}
+
+                  {scanResult && (
+                    <div
+                      style={{
+                        marginTop: 14,
+                        padding: 14,
+                        border: "1px solid var(--border)",
+                        borderRadius: 10,
+                        background: "var(--surface-soft)",
+                      }}
+                    >
+                      <div className="badge-row" style={{ marginBottom: 10 }}>
+                        <span className="pill">
+                          Emails inspected: {scanResult.stats.emailsInspected}
+                        </span>
+                        <span className="pill">
+                          Skipped (already scanned): {scanResult.stats.emailsSkippedAlreadyScanned}
+                        </span>
+                        <span className="pill">
+                          Extracted links: {scanResult.stats.extractedLinks}
+                        </span>
+                        <span className="pill">
+                          Duplicates: {scanResult.stats.duplicateLinks}
+                        </span>
+                        <span className="pill">
+                          Rejected links: {scanResult.stats.rejectedLinks}
+                        </span>
+                        <span className="pill">
+                          Unique candidates: {scanResult.candidates.length}
+                        </span>
+                      </div>
+
+                      {scanResult.stats.truncatedByCap && (
+                        <p className="small" style={{ color: "var(--warn)", marginBottom: 8 }}>
+                          Scan reached your cap of {maxMessages} messages. Narrow the date window or label to inspect older alerts.
+                        </p>
+                      )}
+
+                      {scanResult.candidates.length === 0 ? (
+                        <p className="small muted">
+                          No new unique job vacancies were extracted from this scan.
+                        </p>
+                      ) : (
+                        <>
+                          <div className="table-wrap" style={{ marginBottom: 12 }}>
+                            <table className="data-table">
+                              <thead>
+                                <tr>
+                                  <th>Import</th>
+                                  <th>Role</th>
+                                  <th>Company</th>
+                                  <th>Source</th>
+                                  <th>Quality</th>
+                                  <th>Link</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {scanResult.candidates.map((cand) => (
+                                  <tr key={cand.id}>
+                                    <td>
+                                      <input
+                                        type="checkbox"
+                                        aria-label={`Select ${cand.title}`}
+                                        checked={Boolean(selectedIds[cand.id])}
+                                        onChange={(e) =>
+                                          setSelectedIds((prev) => ({
+                                            ...prev,
+                                            [cand.id]: e.target.checked,
+                                          }))
+                                        }
+                                      />
+                                    </td>
+                                    <td>
+                                      <strong>{cand.title}</strong>
+                                      <div className="small muted">{cand.location}</div>
+                                    </td>
+                                    <td>{cand.company}</td>
+                                    <td>{cand.source}</td>
+                                    <td>{cand.quality}</td>
+                                    <td>
+                                      {cand.url ? (
+                                        <a href={cand.url} target="_blank" rel="noreferrer noopener">
+                                          Open link
+                                        </a>
+                                      ) : (
+                                        <span className="small muted">No link</span>
+                                      )}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+
+                          <div className="form-grid" style={{ marginBottom: 12 }}>
+                            <label className="field">
+                              <span>Manually confirmed valid links (for pilot precision)</span>
+                              <input
+                                type="number"
+                                min={0}
+                                max={scanResult.stats.extractedLinks}
+                                value={manualConfirmedInput}
+                                onChange={(e) => setManualConfirmedInput(e.target.value)}
+                              />
+                            </label>
+                          </div>
+                        </>
+                      )}
+
+                      {scanResult.rejected.length > 0 && (
+                        <details style={{ marginBottom: 12 }}>
+                          <summary className="small muted" style={{ cursor: "pointer" }}>
+                            View {scanResult.rejected.length} rejected links and reasons
+                          </summary>
+                          <ul className="small muted" style={{ marginTop: 6, paddingLeft: 18 }}>
+                            {scanResult.rejected.slice(0, 20).map((rej, idx) => (
+                              <li key={`${rej.rowNumber}-${idx}`}>
+                                <strong>{rej.reason}</strong>
+                                {rej.domain ? ` (${rej.domain})` : ""}
+                              </li>
+                            ))}
+                          </ul>
+                        </details>
+                      )}
+
+                      <div className="badge-row">
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          onClick={handleConfirmImport}
+                          disabled={
+                            selectedCandidates.length === 0 &&
+                            scanResult.scannedMessageDigests.length === 0
+                          }
+                        >
+                          Confirm &amp; import {selectedCandidates.length} selected
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          onClick={handleDiscardPreview}
+                        >
+                          Cancel (discard preview)
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}

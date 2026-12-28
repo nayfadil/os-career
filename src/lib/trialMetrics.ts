@@ -49,6 +49,7 @@ export interface TrialMetricsSummary {
   totalExtractedLinks: number;
   totalConfirmedLinks: number;
   totalDuplicates: number;
+  totalRejectedLinks: number;
   extractionPrecisionPct: number | null;
   extractionDisplay: string;
   extractionLabel: PilotMetricStatusLabel;
@@ -135,6 +136,8 @@ export function recordTrialBatch(
     extractedLinks: number;
     confirmedCorrectLinks: number;
     duplicateCount?: number;
+    rejectedLinks?: number;
+    scannedMessageDigests?: string[];
     roles: Array<{ id: string; quality: JobQuality; mock?: boolean }>;
     notes?: string;
   },
@@ -157,6 +160,20 @@ export function recordTrialBatch(
     }
   }
 
+  const existingScanned = Array.isArray(trial.scannedMessageIds) ? trial.scannedMessageIds : [];
+  const scannedSet = new Set(existingScanned);
+  const incomingDigests = Array.isArray(input.scannedMessageDigests)
+    ? input.scannedMessageDigests.filter((d) => typeof d === "string" && d.trim().length > 0)
+    : [];
+  const newDigests: string[] = [];
+  for (const digest of incomingDigests) {
+    if (!scannedSet.has(digest)) {
+      scannedSet.add(digest);
+      newDigests.push(digest);
+    }
+  }
+  const nextScannedMessageIds = [...existingScanned, ...newDigests].slice(-5000);
+
   const batch: TrialBatchRecord = {
     id: `batch-${trial.batches.length + 1}-${nowIso.slice(0, 10)}`,
     recordedAt: nowIso,
@@ -169,6 +186,7 @@ export function recordTrialBatch(
     extractedLinks: Math.max(0, Math.floor(input.extractedLinks)),
     confirmedCorrectLinks: Math.max(0, Math.floor(input.confirmedCorrectLinks)),
     duplicateCount: Math.max(0, Math.floor(input.duplicateCount ?? 0)),
+    rejectedLinks: Math.max(0, Math.floor(input.rejectedLinks ?? 0)),
     uniqueRoleIds,
     qualityCounts,
     notes: input.notes?.trim() || undefined,
@@ -179,6 +197,7 @@ export function recordTrialBatch(
     startedAt: trial.startedAt ?? nowIso,
     batches: [batch, ...trial.batches],
     firstSeenQuality: nextFirstSeen,
+    scannedMessageIds: nextScannedMessageIds,
   };
 }
 
@@ -326,6 +345,7 @@ export function computeTrialMetrics(
   const totalExtractedLinks = trial.batches.reduce((sum, b) => sum + b.extractedLinks, 0);
   const totalConfirmedLinks = trial.batches.reduce((sum, b) => sum + b.confirmedCorrectLinks, 0);
   const totalDuplicates = trial.batches.reduce((sum, b) => sum + (b.duplicateCount ?? 0), 0);
+  const totalRejectedLinks = trial.batches.reduce((sum, b) => sum + (b.rejectedLinks ?? 0), 0);
 
   const emailProgressLabel: PilotMetricStatusLabel =
     totalAlertEmails === 0
@@ -396,6 +416,7 @@ export function computeTrialMetrics(
     totalExtractedLinks,
     totalConfirmedLinks,
     totalDuplicates,
+    totalRejectedLinks,
     extractionPrecisionPct,
     extractionDisplay,
     extractionLabel,

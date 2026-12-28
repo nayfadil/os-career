@@ -21,6 +21,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const {
     state,
+    authSession,
     isLoading,
     storageError,
     corruptedRaw,
@@ -120,7 +121,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <div className="sidebar-foot-meta">
               <strong className="sidebar-user">{state.profile.name || "Candidate"}</strong>
               <span className="small muted">
-                Rev {state.profile.revision} · {state.profile.timeZone}
+                Rev {state.profile.revision} ·{" "}
+                {authSession.authenticated && authSession.user
+                  ? authSession.user.email
+                  : "Local guest"}
               </span>
             </div>
           </div>
@@ -203,7 +207,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
           <footer className="workspace-footer">
             <span>
-              OS Career v0.5.1 local workspace (trusted single-user device). Never store passwords,
+              OS Career v0.6.0 local workspace (trusted single-user device). Never store passwords,
               raw mail bodies, or private CV files here.
             </span>
           </footer>
