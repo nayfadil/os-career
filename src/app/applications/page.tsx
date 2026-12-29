@@ -2,6 +2,7 @@
 
 import React from "react";
 import Link from "next/link";
+import { ApplicationInboxPanel } from "@/components/ApplicationInboxPanel";
 import { useWorkspace } from "@/context/WorkspaceContext";
 import {
   ACTIVE_FUNNEL_STAGES,
@@ -45,7 +46,9 @@ export default function ApplicationsPage() {
         <div>
           <h1>Applications</h1>
           <p className="page-head-sub">
-            Manage active stages, follow-up dates ({state.profile.timeZone}), and stage history. Submitting applications stays under your control on the employer site.
+            Manage active stages, follow-up dates ({state.profile.timeZone}), Application Inbox
+            reviews, and stage history. Submitting applications stays under your control on the
+            employer site.
           </p>
         </div>
         <Link href="/opportunities" className="btn btn-secondary">
@@ -71,6 +74,8 @@ export default function ApplicationsPage() {
           </button>
         </div>
       )}
+
+      <ApplicationInboxPanel />
 
       <section aria-labelledby="active-pipeline-heading">
         <h2 id="active-pipeline-heading" style={{ marginBottom: 14 }}>

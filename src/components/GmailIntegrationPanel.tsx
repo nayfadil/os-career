@@ -1,11 +1,24 @@
 "use client";
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { useWorkspace } from "@/context/WorkspaceContext";
-import { GmailClientError, scanGmailJobAlerts } from "@/lib/gmailClient";
+import {
+  GmailClientError,
+  scanGmailApplicationUpdates,
+  scanGmailJobAlerts,
+} from "@/lib/gmailClient";
 import { computeCandidateDedupKey } from "@/lib/gmailExtractor";
+import {
+  computePollBackoffMs,
+  evaluateForegroundPollEligibility,
+  releaseSingleTabLease,
+  tryAcquireSingleTabLease,
+} from "@/lib/pollingGuard";
+import { DEFAULT_APPLICATION_SETTINGS } from "@/lib/seedData";
 import type {
   AlertSenderKey,
+  ApplicationScanStats,
   GmailScanResult,
   ImportSummary,
 } from "@/types/career";
@@ -37,6 +50,8 @@ export function GmailIntegrationPanel() {
     clearGmailTokenMemory,
     registerGmailScanController,
     commitGmailCandidates,
+    ingestApplicationEvents,
+    updateApplicationSettings,
     notify,
   } = useWorkspace();
 
@@ -60,7 +75,18 @@ export function GmailIntegrationPanel() {
   const [lastGmailImport, setLastGmailImport] = useState<ImportSummary | null>(null);
   const [authUrlNotice, setAuthUrlNotice] = useState<string | null>(null);
 
+  // Independent Application Updates sync state (v0.7)
+  const [appSyncing, setAppSyncing] = useState(false);
+  const [appSyncProgress, setAppSyncProgress] = useState<string | null>(null);
+  const [appSyncError, setAppSyncError] = useState<string | null>(null);
+  const [lastAppSyncStats, setLastAppSyncStats] = useState<ApplicationScanStats | null>(null);
+  const [pollFailures, setPollFailures] = useState(0);
+
   const localAbortRef = useRef<AbortController | null>(null);
+  const appSyncAbortRef = useRef<AbortController | null>(null);
+  const tabIdRef = useRef<string>(`tab_${Math.random().toString(36).slice(2, 10)}`);
+
+  const appSettings = state.applicationSettings ?? DEFAULT_APPLICATION_SETTINGS;
 
   const existingWorkspaceMatch = useMemo(() => {
     const ids = new Set<string>();
@@ -89,14 +115,140 @@ export function GmailIntegrationPanel() {
     }
   }, []);
 
-  // Clear local scan preview whenever session generation changes (sign-out or account switch)
+  // Clear local scan previews and abort application sync whenever session generation changes
   useEffect(() => {
+    appSyncAbortRef.current?.abort();
+    appSyncAbortRef.current = null;
     setScanResult(null);
     setScanProgressText(null);
     setScanError(null);
     setSelectedIds({});
     setLastGmailImport(null);
+    setLastAppSyncStats(null);
+    setAppSyncError(null);
+    setAppSyncProgress(null);
+    setAppSyncing(false);
   }, [sessionGeneration]);
+
+  const runApplicationUpdatesSync = useCallback(async () => {
+    if (!gmailAccessToken || !authSession.user) {
+      setAppSyncError("Connect read-only Gmail access first.");
+      return;
+    }
+    if (appSyncing) return;
+
+    const ownerKey = authSession.user.ownerKey;
+    const storage = typeof window !== "undefined" ? window.localStorage : null;
+    if (!tryAcquireSingleTabLease(ownerKey, tabIdRef.current, storage)) {
+      setAppSyncError("Another tab is already syncing application updates for this account.");
+      return;
+    }
+
+    const controller = new AbortController();
+    appSyncAbortRef.current = controller;
+    const genAtStart = sessionGeneration;
+
+    setAppSyncing(true);
+    setAppSyncError(null);
+    setAppSyncProgress("Starting 7-day application updates scan...");
+
+    try {
+      const scanRes = await scanGmailApplicationUpdates({
+        accessToken: gmailAccessToken,
+        expectedEmail: authSession.user.email,
+        ownerKey,
+        days: 7,
+        maxMessages: 25,
+        alreadyProcessedEventDigests: state.applicationEventMessageDigests ?? [],
+        signal: controller.signal,
+        onProgress: (text) => setAppSyncProgress(text),
+      });
+
+      if (genAtStart !== sessionGeneration) return;
+
+      const ingested = await ingestApplicationEvents(
+        scanRes.events,
+        scanRes.scannedEventDigests,
+        scanRes.ephemeralExcerptsByEventId
+      );
+
+      if (genAtStart !== sessionGeneration) return;
+
+      setLastAppSyncStats({
+        ...scanRes.stats,
+        autoApplied: ingested.autoAppliedCount,
+        pending: ingested.pendingCount,
+        ignored: ingested.ignoredCount,
+      });
+      setPollFailures(0);
+      notify(
+        `Application updates synced: ${scanRes.stats.emailsInspected} inspected, ${ingested.pendingCount} pending review, ${ingested.autoAppliedCount} auto-applied.`
+      );
+    } catch (err) {
+      if (genAtStart === sessionGeneration) {
+        const msg = err instanceof Error ? err.message : "Application updates sync failed.";
+        setAppSyncError(msg);
+        setPollFailures((n) => n + 1);
+        if (err instanceof GmailClientError && err.code === "TOKEN_EXPIRED") {
+          updateApplicationSettings({ pollingEnabled: false });
+          clearGmailTokenMemory(msg);
+        }
+      }
+    } finally {
+      releaseSingleTabLease(ownerKey, tabIdRef.current, storage);
+      appSyncAbortRef.current = null;
+      if (genAtStart === sessionGeneration) {
+        setAppSyncing(false);
+        setAppSyncProgress(null);
+      }
+    }
+  }, [
+    appSyncing,
+    authSession.user,
+    clearGmailTokenMemory,
+    gmailAccessToken,
+    ingestApplicationEvents,
+    notify,
+    sessionGeneration,
+    state.applicationEventMessageDigests,
+    updateApplicationSettings,
+  ]);
+
+  // Foreground-only polling (15 min default, strictly off unless enabled by owner, single tab, visible + online only)
+  useEffect(() => {
+    if (!appSettings.pollingEnabled) return;
+    if (typeof window === "undefined" || typeof document === "undefined") return;
+
+    const delayMs = computePollBackoffMs(pollFailures);
+    const timer = window.setInterval(() => {
+      const check = evaluateForegroundPollEligibility({
+        pollingEnabled: appSettings.pollingEnabled,
+        isVisible: document.visibilityState === "visible",
+        isOnline: navigator.onLine,
+        isSignedIn: authSession.authenticated,
+        hasGmailToken: Boolean(gmailAccessToken),
+        inFlight: appSyncing,
+        tokenExpired: !gmailAccessToken,
+      });
+      if (check.shouldDisablePolling) {
+        updateApplicationSettings({ pollingEnabled: false });
+        return;
+      }
+      if (check.allowed) {
+        void runApplicationUpdatesSync();
+      }
+    }, delayMs);
+
+    return () => window.clearInterval(timer);
+  }, [
+    appSettings.pollingEnabled,
+    appSyncing,
+    authSession.authenticated,
+    gmailAccessToken,
+    pollFailures,
+    runApplicationUpdatesSync,
+    updateApplicationSettings,
+  ]);
 
   const toggleSender = (key: AlertSenderKey) => {
     setSelectedSenders((prev) =>
@@ -657,6 +809,103 @@ export function GmailIntegrationPanel() {
                       </div>
                     </div>
                   )}
+
+                  <div
+                    style={{
+                      marginTop: 16,
+                      paddingTop: 14,
+                      borderTop: "1px solid var(--border)",
+                      display: "grid",
+                      gap: 10,
+                    }}
+                  >
+                    <div className="badge-row" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
+                      <div>
+                        <strong>Application Updates Scan (7-day lookback)</strong>
+                        <p className="small muted" style={{ marginTop: 2 }}>
+                          Independent from job alert discovery. Inspects application receipts,
+                          viewed notices, and recruiter correspondence and routes them to{" "}
+                          <Link href="/applications">Applications &rarr; Inbox</Link>.
+                        </p>
+                      </div>
+                      <span className="pill">
+                        {appSettings.pollingEnabled ? "Foreground poll: 15m" : "Manual sync only"}
+                      </span>
+                    </div>
+
+                    <div className="badge-row" style={{ flexWrap: "wrap" }}>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        disabled={appSyncing}
+                        onClick={() => void runApplicationUpdatesSync()}
+                      >
+                        {appSyncing ? "Syncing updates..." : "Sync now"}
+                      </button>
+                      {appSyncing && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          onClick={() => appSyncAbortRef.current?.abort()}
+                        >
+                          Cancel sync
+                        </button>
+                      )}
+                      <label style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                        <input
+                          type="checkbox"
+                          checked={appSettings.pollingEnabled}
+                          onChange={(e) =>
+                            updateApplicationSettings({ pollingEnabled: e.target.checked })
+                          }
+                        />
+                        <span className="small">
+                          Poll every 15 min while tab is visible &amp; online (single tab)
+                        </span>
+                      </label>
+                      {appSettings.pollingEnabled && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          onClick={() => updateApplicationSettings({ pollingEnabled: false })}
+                        >
+                          Stop polling
+                        </button>
+                      )}
+                    </div>
+
+                    {appSyncProgress && (
+                      <p className="small muted" role="status">
+                        {appSyncProgress}
+                      </p>
+                    )}
+
+                    {appSyncError && (
+                      <div className="alert-banner alert-error" role="alert">
+                        <span>{appSyncError}</span>
+                      </div>
+                    )}
+
+                    {lastAppSyncStats && (
+                      <div
+                        className="small"
+                        style={{
+                          padding: 10,
+                          borderRadius: 8,
+                          background: "var(--canvas)",
+                          border: "1px solid var(--border)",
+                        }}
+                      >
+                        <strong>Last Application Updates Sync:</strong>{" "}
+                        {lastAppSyncStats.emailsInspected} inspected ·{" "}
+                        {lastAppSyncStats.eventsFound} events found ·{" "}
+                        {lastAppSyncStats.autoApplied} auto-applied ·{" "}
+                        {lastAppSyncStats.pending} pending review ·{" "}
+                        {lastAppSyncStats.ignored} ignored · {lastAppSyncStats.failed} failed.{" "}
+                        <Link href="/applications">Review in Applications &rarr; Inbox</Link>
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
             </div>
