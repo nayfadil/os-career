@@ -98,3 +98,27 @@ Because browser `localStorage` is tied to one device and browser profile:
 1. Open **Sources & Import** (`/sources`) and click **Download workspace backup** regularly (or use the backup reminder banner on Overview).
 2. Store the downloaded `.json` file safely outside any public repository.
 3. To restore on another browser or after clearing data, click **Restore from backup file**, review the preview (candidate name, revision, job/evidence/event/trial counts), optionally export your current workspace first, and click **Confirm restore**.
+
+---
+
+## 12. Optional: Google Sign-In & Manual Gmail Job Alert Scan (v0.6.0)
+
+OS Career continues to work completely offline in **Local guest mode**. If you configure your own local Google Cloud OAuth credentials (see `docs/Google-Cloud-Setup-Guide.md`), you can also enable optional Google sign-in and manual read-only Gmail job-alert scanning on the **Sources & Import** page:
+
+1. **Sign in with Google (`openid email profile`):**
+   - Click **Sign in with Google** in the **Google Sign-In & Manual Gmail Job Alert Scan** panel.
+   - Your browser workspace is isolated to your Google account (`os-career-workspace-v2::acct::<ownerKey>`).
+   - On first sign-in when a guest workspace already exists, download a guest backup first, then choose **Link existing guest workspace** or **Start empty account workspace**.
+2. **Connect Gmail (Read-Only):**
+   - Click **Connect Gmail (Read-Only)** to grant `gmail.readonly` on demand.
+   - OS Career verifies the connected mailbox matches your signed-in Google email and stores the short-lived access token in browser memory only (reloading the page may require reconnecting).
+3. **Run a Bounded Manual Scan:**
+   - Choose your lookback window (default 7 days, max 30 days), job alert senders (LinkedIn, JobStreet/SEEK, Indeed, Glassdoor), optional Gmail label, optional explicit recruiter sender, and message cap (default 25, max 50).
+   - Click **Scan Gmail alerts** (or **Cancel scan** anytime).
+4. **Review Preview Before Import:**
+   - Inspect the extracted candidates, duplicate count, and rejected links list.
+   - Select the roles you want to import, optionally enter the number of manually confirmed valid links for pilot precision tracking, and click **Confirm & import** (or **Cancel (discard preview)** to leave your workspace and trial counts untouched).
+   - Reimporting a title-only Gmail alert never overwrites an existing richer job description or verified Heca score.
+5. **Disconnect Gmail or Sign Out:**
+   - Click **Disconnect Gmail** to revoke the in-memory token without deleting already imported jobs. You can also manage permissions anytime at [https://myaccount.google.com/permissions](https://myaccount.google.com/permissions).
+   - Click **Sign out** to clear your session, abort any running scan, clear in-memory Gmail tokens, and return to your separate local guest workspace.

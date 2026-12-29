@@ -117,6 +117,7 @@ export interface TrialBatchRecord {
   alertEmailsExamined: number;
   extractedLinks: number;
   confirmedCorrectLinks: number;
+  rejectedLinks?: number;
   duplicateCount?: number;
   uniqueRoleIds: string[];
   qualityCounts: {
@@ -153,6 +154,7 @@ export interface TrialState {
   onboardingDismissed?: boolean;
   lastHecaProfileCopyAt?: string | null;
   lastDiscoveryPromptCopyAt?: string | null;
+  scannedMessageIds?: string[];
   batches: TrialBatchRecord[];
   firstSeenQuality: Record<string, JobQuality>;
   frozenTopTen: FrozenRecommendation[];
@@ -223,3 +225,70 @@ export interface ImportSummary {
   importedAt: string;
   sourceLabel: string;
 }
+
+export interface AuthUser {
+  ownerKey: string;
+  issuer: string;
+  subject: string;
+  email: string;
+  name: string;
+}
+
+export interface AuthSessionResponse {
+  configured: boolean;
+  authenticated: boolean;
+  user: AuthUser | null;
+  googleClientIdConfigured: boolean;
+}
+
+export type AlertSenderKey = "linkedin" | "jobstreet" | "indeed" | "glassdoor";
+
+export interface GmailScanFilter {
+  days: number;
+  senders: AlertSenderKey[];
+  label: string;
+  recruiterSender: string;
+  maxMessages: number;
+}
+
+export interface GmailRejectedLink {
+  rowNumber: number;
+  source: string;
+  reason: string;
+  domain?: string;
+}
+
+export interface GmailExtractedCandidate {
+  id: string;
+  title: string;
+  company: string;
+  location: string;
+  source: string;
+  url: string | null;
+  urlFallbackWarning?: boolean;
+  postedAt: string;
+  quality: JobQuality;
+  summary: string;
+  messageDigest: string;
+  ambiguous?: boolean;
+}
+
+export interface GmailScanStats {
+  emailsMatchedQuery: number;
+  emailsInspected: number;
+  emailsSkippedAlreadyScanned: number;
+  extractedLinks: number;
+  duplicateLinks: number;
+  rejectedLinks: number;
+  uniqueRoles: number;
+  truncatedByCap: boolean;
+  cancelled: boolean;
+}
+
+export interface GmailScanResult {
+  candidates: GmailExtractedCandidate[];
+  rejected: GmailRejectedLink[];
+  scannedMessageDigests: string[];
+  stats: GmailScanStats;
+}
+
