@@ -3,6 +3,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useWorkspace } from "@/context/WorkspaceContext";
 import { GmailClientError, scanGmailJobAlerts } from "@/lib/gmailClient";
+import { computeCandidateDedupKey } from "@/lib/gmailExtractor";
 import type {
   AlertSenderKey,
   GmailScanResult,
@@ -60,6 +61,24 @@ export function GmailIntegrationPanel() {
   const [authUrlNotice, setAuthUrlNotice] = useState<string | null>(null);
 
   const localAbortRef = useRef<AbortController | null>(null);
+
+  const existingWorkspaceMatch = useMemo(() => {
+    const ids = new Set<string>();
+    const contentKeys = new Set<string>();
+    for (const job of state.jobs) {
+      if (job.mock) continue;
+      ids.add(job.id);
+      contentKeys.add(
+        computeCandidateDedupKey({
+          source: job.source,
+          title: job.title,
+          company: job.company,
+          location: job.location,
+        })
+      );
+    }
+    return { ids, contentKeys };
+  }, [state.jobs]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -133,7 +152,10 @@ export function GmailIntegrationPanel() {
       setScanResult(result);
       const nextSelected: Record<string, boolean> = {};
       for (const candidate of result.candidates) {
-        nextSelected[candidate.id] = true;
+        const alreadySaved =
+          existingWorkspaceMatch.ids.has(candidate.id) ||
+          existingWorkspaceMatch.contentKeys.has(computeCandidateDedupKey(candidate));
+        nextSelected[candidate.id] = !alreadySaved;
       }
       setSelectedIds(nextSelected);
       setManualConfirmedInput("0");
@@ -532,39 +554,50 @@ export function GmailIntegrationPanel() {
                                 </tr>
                               </thead>
                               <tbody>
-                                {scanResult.candidates.map((cand) => (
-                                  <tr key={cand.id}>
-                                    <td>
-                                      <input
-                                        type="checkbox"
-                                        aria-label={`Select ${cand.title}`}
-                                        checked={Boolean(selectedIds[cand.id])}
-                                        onChange={(e) =>
-                                          setSelectedIds((prev) => ({
-                                            ...prev,
-                                            [cand.id]: e.target.checked,
-                                          }))
-                                        }
-                                      />
-                                    </td>
-                                    <td>
-                                      <strong>{cand.title}</strong>
-                                      <div className="small muted">{cand.location}</div>
-                                    </td>
-                                    <td>{cand.company}</td>
-                                    <td>{cand.source}</td>
-                                    <td>{cand.quality}</td>
-                                    <td>
-                                      {cand.url ? (
-                                        <a href={cand.url} target="_blank" rel="noreferrer noopener">
-                                          Open link
-                                        </a>
-                                      ) : (
-                                        <span className="small muted">No link</span>
-                                      )}
-                                    </td>
-                                  </tr>
-                                ))}
+                                {scanResult.candidates.map((cand) => {
+                                  const alreadySaved =
+                                    existingWorkspaceMatch.ids.has(cand.id) ||
+                                    existingWorkspaceMatch.contentKeys.has(
+                                      computeCandidateDedupKey(cand)
+                                    );
+                                  return (
+                                    <tr key={cand.id}>
+                                      <td>
+                                        <input
+                                          type="checkbox"
+                                          style={{ width: 18, height: 18, cursor: "pointer" }}
+                                          aria-label={`Select ${cand.title}`}
+                                          checked={Boolean(selectedIds[cand.id])}
+                                          onChange={(e) =>
+                                            setSelectedIds((prev) => ({
+                                              ...prev,
+                                              [cand.id]: e.target.checked,
+                                            }))
+                                          }
+                                        />
+                                      </td>
+                                      <td>
+                                        <strong>{cand.title}</strong>
+                                        <div className="small muted">
+                                          {cand.location}
+                                          {alreadySaved ? " · Already in workspace" : ""}
+                                        </div>
+                                      </td>
+                                      <td>{cand.company}</td>
+                                      <td>{cand.source}</td>
+                                      <td>{cand.quality}</td>
+                                      <td>
+                                        {cand.url ? (
+                                          <a href={cand.url} target="_blank" rel="noreferrer noopener">
+                                            Open link
+                                          </a>
+                                        ) : (
+                                          <span className="small muted">No link</span>
+                                        )}
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
                               </tbody>
                             </table>
                           </div>
