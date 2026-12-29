@@ -263,6 +263,8 @@ export interface GmailExtractedCandidate {
   title: string;
   company: string;
   location: string;
+  workMode?: string;
+  salary?: string;
   source: string;
   url: string | null;
   urlFallbackWarning?: boolean;

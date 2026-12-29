@@ -114,8 +114,24 @@ function decodeHtmlEntities(text: string): string {
     .replace(/&lt;/gi, "<")
     .replace(/&gt;/gi, ">")
     .replace(/&quot;/gi, '"')
-    .replace(/&#39;/gi, "'")
-    .replace(/&nbsp;/gi, " ");
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&middot;|&centerdot;/gi, "·")
+    .replace(/&bull;/gi, "•")
+    .replace(/&ndash;/gi, "–")
+    .replace(/&mdash;/gi, "-")
+    .replace(/&#(\d+);/g, (_m, dec) => {
+      const code = Number(dec);
+      return Number.isFinite(code) && code > 0 && code < 0x10ffff
+        ? String.fromCodePoint(code)
+        : " ";
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_m, hex) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 && code < 0x10ffff
+        ? String.fromCodePoint(code)
+        : " ";
+    });
 }
 
 function stripTagsToText(html: string): string {
@@ -129,9 +145,23 @@ function stripTagsToText(html: string): string {
     .trim();
 }
 
+function stripHtmlBlockToLines(html: string): string[] {
+  const withNewlines = html
+    .replace(/<script[\s\S]*?<\/script>/gi, "\n")
+    .replace(/<style[\s\S]*?<\/style>/gi, "\n")
+    .replace(/<(?:br|\/p|\/div|\/tr|\/td|\/th|\/li|\/h[1-6])\b[^>]*>/gi, "\n")
+    .replace(/<[^>]+>/g, " ");
+
+  return decodeHtmlEntities(withNewlines)
+    .split(/\r?\n/)
+    .map((line) => line.replace(/\s+/g, " ").trim())
+    .filter((line) => line.length >= 2 && line.length <= 180);
+}
+
 interface RawExtractedLink {
   rawUrl: string;
   anchorText: string;
+  contextLines: string[];
 }
 
 export function extractRawLinksFromContent(htmlText: string, plainText: string): RawExtractedLink[] {
@@ -143,23 +173,64 @@ export function extractRawLinksFromContent(htmlText: string, plainText: string):
       .replace(/<script[\s\S]*?<\/script>/gi, " ")
       .replace(/<style[\s\S]*?<\/style>/gi, " ");
     const anchorRegex = /<a\b[^>]*href\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))[^>]*>([\s\S]*?)<\/a>/gi;
+    const matches: Array<{
+      href: string;
+      text: string;
+      start: number;
+      end: number;
+    }> = [];
+
     let match: RegExpExecArray | null;
     while ((match = anchorRegex.exec(cleanedHtml)) !== null) {
       const href = decodeHtmlEntities((match[1] || match[2] || match[3] || "").trim());
       const text = stripTagsToText(match[4] || "");
       if (href) {
-        results.push({ rawUrl: href, anchorText: text });
+        matches.push({
+          href,
+          text,
+          start: match.index,
+          end: match.index + match[0].length,
+        });
       }
+    }
+
+    for (let i = 0; i < matches.length; i += 1) {
+      const curr = matches[i];
+      const nextStart = i + 1 < matches.length ? matches[i + 1].start : cleanedHtml.length;
+      // Capture text sitting immediately after </a> before the next link (up to 700 chars)
+      // because LinkedIn, JobStreet, and Indeed place "Company · Location (Remote)" right after </a>.
+      const trailingHtml = cleanedHtml.slice(curr.end, Math.min(nextStart, curr.end + 700));
+      const contextLines = stripHtmlBlockToLines(trailingHtml).slice(0, 5);
+      results.push({
+        rawUrl: curr.href,
+        anchorText: curr.text,
+        contextLines,
+      });
     }
   }
 
   if (plainText) {
+    const lines = plainText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
     const urlRegex = /((?:https?|javascript):\/\/[^\s<>()]+|javascript:[^\s<>()]+)/gi;
-    let match: RegExpExecArray | null;
-    while ((match = urlRegex.exec(plainText)) !== null) {
-      const rawUrl = match[1].replace(/[.,;!?]+$/, "").trim();
-      if (rawUrl) {
-        results.push({ rawUrl, anchorText: "" });
+
+    for (let lineIdx = 0; lineIdx < lines.length; lineIdx += 1) {
+      const line = lines[lineIdx];
+      urlRegex.lastIndex = 0;
+      let match: RegExpExecArray | null;
+      while ((match = urlRegex.exec(line)) !== null) {
+        const rawUrl = match[1].replace(/[.,;!?]+$/, "").trim();
+        if (!rawUrl) continue;
+        // Collect up to 2 preceding non-URL lines (Title / Company · Location) as context
+        const contextLines: string[] = [];
+        for (let back = Math.max(0, lineIdx - 2); back < lineIdx; back += 1) {
+          if (!/^https?:\/\//i.test(lines[back])) {
+            contextLines.push(lines[back]);
+          }
+        }
+        results.push({ rawUrl, anchorText: "", contextLines });
       }
     }
   }
@@ -457,10 +528,124 @@ function parseTitleCompanyText(rawText: string): {
   };
 }
 
-function parseAnchorMetadata(anchorTexts: string[], subject: string): {
+const CARD_NOISE_RE =
+  /^(easy apply|actively recruiting|be an early applicant|promoted|top applicant|view all jobs|see all jobs|view job|apply now|apply|save|expand your search|recommendations based on your activity|remote jobs|capital markets jobs|jobs for you|new jobs|\d+\+?\s+(connections?|alumni|applicants?|school alumni)\b|\d+\s+(minutes?|hours?|days?|weeks?)\s+ago)$/i;
+
+const SALARY_LINE_RE =
+  /(?:MYR|RM|USD|SGD|IDR|EUR|GBP|AUD|\$|€|£)\s*\d[\d,.]*(?:\s*[kKmM])?(?:\s*[-–to]+\s*(?:MYR|RM|USD|SGD|IDR|EUR|GBP|AUD|\$|€|£)?\s*\d[\d,.]*(?:\s*[kKmM])?)?(?:\s*\/\s*(?:yr|year|mo|month|hr|hour))?/i;
+
+function extractWorkModeAndLocation(rawLocation: string): {
+  location: string;
+  workMode: string;
+} {
+  let text = rawLocation.replace(/\s+/g, " ").trim();
+  let workMode = "";
+
+  const parenMatch = text.match(/\(\s*(Remote|Hybrid|On-?site|Onsite)\s*\)/i);
+  if (parenMatch) {
+    const mode = parenMatch[1].toLowerCase();
+    workMode = mode === "remote" ? "Remote" : mode === "hybrid" ? "Hybrid" : "On-site";
+    text = text.replace(parenMatch[0], "").replace(/\s+/g, " ").trim();
+  } else if (/\b(Remote|Hybrid|On-?site)\b/i.test(text)) {
+    const m = text.match(/\b(Remote|Hybrid|On-?site)\b/i)!;
+    const mode = m[1].toLowerCase();
+    workMode = mode === "remote" ? "Remote" : mode === "hybrid" ? "Hybrid" : "On-site";
+  }
+
+  const cleanedLocation = text.replace(/^[-·•|,:\s]+|[-·•|,:\s]+$/g, "").trim();
+  return {
+    location: cleanedLocation || "Unknown",
+    workMode,
+  };
+}
+
+function parseCardContextLines(
+  contextLines: string[],
+  currentTitle: string
+): {
+  company: string;
+  location: string;
+  workMode: string;
+  salary: string;
+} {
+  let company = "";
+  let location = "";
+  let workMode = "";
+  let salary = "";
+
+  const titleNorm = normalizeTextForKey(currentTitle);
+  const meaningfulLines: string[] = [];
+
+  for (const raw of contextLines) {
+    const line = raw.replace(/\s+/g, " ").trim();
+    if (!line || line.length < 2) continue;
+    if (CARD_NOISE_RE.test(line) || GENERIC_ANCHOR_RE.test(line)) continue;
+    if (normalizeTextForKey(line) === titleNorm) continue;
+    if (/^https?:\/\//i.test(line)) continue;
+
+    // Extract salary if present on its own line
+    if (!salary && SALARY_LINE_RE.test(line)) {
+      const m = line.match(SALARY_LINE_RE);
+      if (m) salary = m[0].trim();
+      // If the line is purely salary, don't treat it as company/location
+      const withoutSalary = line.replace(SALARY_LINE_RE, "").replace(/[\s·•|/-]+/g, "").trim();
+      if (!withoutSalary) continue;
+    }
+
+    meaningfulLines.push(line);
+  }
+
+  for (const line of meaningfulLines) {
+    // Primary LinkedIn/JobStreet/Indeed card pattern: "Company · Location (Remote)"
+    const sepParts = line
+      .split(/\s*[·•|]\s*/)
+      .map((p) => p.trim())
+      .filter((p) => p && !CARD_NOISE_RE.test(p));
+
+    if (sepParts.length >= 2) {
+      if (!company) {
+        company = sepParts[0].slice(0, 120);
+      }
+      if (!location) {
+        const locParsed = extractWorkModeAndLocation(sepParts.slice(1).join(", "));
+        if (locParsed.location !== "Unknown") location = locParsed.location.slice(0, 120);
+        if (!workMode && locParsed.workMode) workMode = locParsed.workMode;
+      }
+      break;
+    }
+  }
+
+  // Fallback for two-line cards: Line 1 = Company, Line 2 = Location (Remote/Hybrid/On-site)
+  if (!company && meaningfulLines.length >= 1) {
+    const first = meaningfulLines[0];
+    // Avoid mistaking a pure location+workmode line for a company
+    if (/\((Remote|Hybrid|On-?site|Onsite)\)/i.test(first)) {
+      const locParsed = extractWorkModeAndLocation(first);
+      if (locParsed.location !== "Unknown") location = locParsed.location.slice(0, 120);
+      if (!workMode && locParsed.workMode) workMode = locParsed.workMode;
+    } else if (first.length <= 90) {
+      company = first.slice(0, 120);
+      if (meaningfulLines.length >= 2 && !location) {
+        const locParsed = extractWorkModeAndLocation(meaningfulLines[1]);
+        if (locParsed.location !== "Unknown") location = locParsed.location.slice(0, 120);
+        if (!workMode && locParsed.workMode) workMode = locParsed.workMode;
+      }
+    }
+  }
+
+  return { company, location, workMode, salary };
+}
+
+function parseAnchorMetadata(
+  anchorTexts: string[],
+  contextLines: string[],
+  subject: string
+): {
   title: string;
   company: string;
   location: string;
+  workMode: string;
+  salary: string;
   quality: JobQuality;
 } {
   // Prefer the richest non-generic anchor text among all links sharing this canonical job ID
@@ -477,16 +662,42 @@ function parseAnchorMetadata(anchorTexts: string[], subject: string): {
       best = parsed;
     }
   }
-  if (best) return best;
 
-  const fromSubject = parseTitleCompanyText(subject);
-  if (fromSubject) return fromSubject;
+  if (!best) {
+    best = parseTitleCompanyText(subject) ?? {
+      title: "Untitled vacancy from alert",
+      company: "Confirm from listing",
+      location: "Unknown",
+      quality: "unavailable",
+    };
+  }
+
+  const cardCtx = parseCardContextLines(contextLines, best.title);
+
+  const finalCompany =
+    !isPlaceholderCompany(best.company)
+      ? best.company
+      : cardCtx.company || "Confirm from listing";
+
+  const baseLoc = extractWorkModeAndLocation(best.location);
+  const finalLocation =
+    !isPlaceholderLocation(baseLoc.location)
+      ? baseLoc.location
+      : cardCtx.location || "Unknown";
+
+  const finalWorkMode = baseLoc.workMode || cardCtx.workMode || "";
+  const finalSalary = cardCtx.salary || "";
+
+  const hasCardDetails =
+    !isPlaceholderCompany(finalCompany) || !isPlaceholderLocation(finalLocation) || Boolean(finalWorkMode);
 
   return {
-    title: "Untitled vacancy from alert",
-    company: "Confirm from listing",
-    location: "Unknown",
-    quality: "unavailable",
+    title: best.title,
+    company: finalCompany,
+    location: finalLocation,
+    workMode: finalWorkMode,
+    salary: finalSalary,
+    quality: hasCardDetails ? "partial" : best.quality,
   };
 }
 
@@ -510,13 +721,18 @@ export function extractVacanciesFromGmailMessage(
   const rejected: GmailRejectedLink[] = [];
   const groupedById = new Map<
     string,
-    { resolved: ResolvedSourceLink; anchorTexts: string[]; count: number }
+    {
+      resolved: ResolvedSourceLink;
+      anchorTexts: string[];
+      contextLines: string[];
+      count: number;
+    }
   >();
   let extractedLinks = 0;
   let duplicateLinks = 0;
 
   // Step 1: Resolve all links and group by canonical job ID so empty logo links
-  // never shadow the real title/company anchor text for the same listing.
+  // never shadow the real title/company anchor text or adjacent card details.
   rawLinks.forEach((link, idx) => {
     const resolution = resolveSupportedJobLink(link.rawUrl);
     if (!resolution.resolved) {
@@ -538,12 +754,16 @@ export function extractVacanciesFromGmailMessage(
       if (link.anchorText) {
         existing.anchorTexts.push(link.anchorText);
       }
+      if (link.contextLines.length > 0) {
+        existing.contextLines.push(...link.contextLines);
+      }
       return;
     }
 
     groupedById.set(item.id, {
       resolved: item,
       anchorTexts: link.anchorText ? [link.anchorText] : [],
+      contextLines: [...link.contextLines],
       count: 1,
     });
   });
@@ -554,20 +774,30 @@ export function extractVacanciesFromGmailMessage(
 
   for (const group of groupedById.values()) {
     const item = group.resolved;
-    const meta = parseAnchorMetadata(group.anchorTexts, subject);
+    const meta = parseAnchorMetadata(group.anchorTexts, group.contextLines, subject);
+
+    const detailBits = [
+      !isPlaceholderCompany(meta.company) ? meta.company : null,
+      !isPlaceholderLocation(meta.location) ? meta.location : null,
+      meta.workMode || null,
+      meta.salary || null,
+    ].filter(Boolean);
+
     const candidate: GmailExtractedCandidate = {
       id: item.id,
       title: meta.title,
       company: meta.company,
       location: meta.location,
+      workMode: meta.workMode || undefined,
+      salary: meta.salary || undefined,
       source: item.source,
       url: item.canonicalUrl,
       urlFallbackWarning: item.fallbackWarning || item.ambiguous,
       postedAt,
       quality: meta.quality,
       summary:
-        meta.quality === "partial"
-          ? `Extracted from ${item.source} alert email (${meta.title} at ${meta.company}). Confirm full description on employer site before scoring.`
+        meta.quality === "partial" && detailBits.length > 0
+          ? `Extracted from ${item.source} alert email (${meta.title} · ${detailBits.join(" · ")}). Confirm full description on employer listing before scoring.`
           : `Title-only link extracted from ${item.source} alert email. Retrieve full description before scoring.`,
       messageDigest,
       ambiguous: item.ambiguous,
@@ -610,8 +840,8 @@ export function candidatesToSchemaVersion1Json(candidates: GmailExtractedCandida
         location: c.location,
         source: c.source,
         url: c.url ?? undefined,
-        workMode: "",
-        salary: "",
+        workMode: c.workMode ?? "",
+        salary: c.salary ?? "",
         experienceLevel: "",
         postedAt: c.postedAt,
         quality: c.quality,
