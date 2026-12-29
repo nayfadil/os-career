@@ -580,6 +580,8 @@ export function GmailIntegrationPanel() {
                                         <strong>{cand.title}</strong>
                                         <div className="small muted">
                                           {cand.location}
+                                          {cand.workMode ? ` · ${cand.workMode}` : ""}
+                                          {cand.salary ? ` · ${cand.salary}` : ""}
                                           {alreadySaved ? " · Already in workspace" : ""}
                                         </div>
                                       </td>

@@ -709,3 +709,83 @@ test("PR C: Deduplicates repeated LinkedIn alert jobs across IDs/emails and pref
   const sunPharma = result.candidates.find((c) => c.title === "SUN PHARMA Cluster IT Lead");
   assert.ok(sunPharma, "3 fallback links with identical subject collapse into 1 distinct role");
 });
+
+test("PR C: Extracts company, location, and workMode from adjacent LinkedIn email card HTML", () => {
+  const ownerKey = computeAccountOwnerKey("https://accounts.google.com", "acct-cards");
+  const linkedinDigestHtml = `
+    <html><body>
+      <h2>Expand your search</h2>
+      <p>Recommendations based on your activity.</p>
+      <h3>Remote jobs</h3>
+      <table>
+        <tr>
+          <td><a href="https://www.linkedin.com/comm/jobs/view/4200000001/"><img src="cloud.png" /></a></td>
+          <td>
+            <a href="https://www.linkedin.com/comm/jobs/view/4200000001/?trk=digest">Lead Solutions Specialist</a>
+            <p>Cloud Software Group &middot; Indonesia (Remote)</p>
+          </td>
+        </tr>
+        <tr>
+          <td><a href="https://www.linkedin.com/comm/jobs/view/4200000002/"><img src="codefeast.png" /></a></td>
+          <td>
+            <a href="https://www.linkedin.com/comm/jobs/view/4200000002/?trk=digest">Engineering Manager &ndash; Software Security</a>
+            <p>Codefeast &#183; Indonesia (Remote)</p>
+            <div>Easy Apply</div>
+          </td>
+        </tr>
+        <tr>
+          <td><a href="https://www.linkedin.com/comm/jobs/view/4200000003/"><img src="sc.png" /></a></td>
+          <td>
+            <a href="https://www.linkedin.com/comm/jobs/view/4200000003/?trk=digest">Manager Global Markets Operations</a>
+            <p>Standard Chartered &middot; Jakarta Metropolitan Area (On-site)</p>
+          </td>
+        </tr>
+      </table>
+    </body></html>
+  `;
+
+  const msg: GmailMessageInput = {
+    id: "gmail-linkedin-cards",
+    internalDate: String(Date.UTC(2026, 11, 29, 2, 0, 0)),
+    payload: {
+      mimeType: "text/html",
+      headers: [
+        { name: "From", value: "LinkedIn <jobalerts-noreply@linkedin.com>" },
+        { name: "Subject", value: "Expand your search" },
+      ],
+      body: { data: toBase64Url(linkedinDigestHtml) },
+    },
+  };
+
+  const extracted = extractVacanciesFromGmailMessage(msg, ownerKey);
+  assert.equal(extracted.candidates.length, 3);
+
+  const c1 = extracted.candidates.find((c) => c.id === "linkedin:4200000001");
+  assert.equal(c1?.title, "Lead Solutions Specialist");
+  assert.equal(c1?.company, "Cloud Software Group");
+  assert.equal(c1?.location, "Indonesia");
+  assert.equal(c1?.workMode, "Remote");
+  assert.equal(c1?.quality, "partial");
+
+  const c2 = extracted.candidates.find((c) => c.id === "linkedin:4200000002");
+  assert.equal(c2?.title, "Engineering Manager – Software Security");
+  assert.equal(c2?.company, "Codefeast");
+  assert.equal(c2?.location, "Indonesia");
+  assert.equal(c2?.workMode, "Remote");
+  assert.equal(c2?.quality, "partial");
+
+  const c3 = extracted.candidates.find((c) => c.id === "linkedin:4200000003");
+  assert.equal(c3?.title, "Manager Global Markets Operations");
+  assert.equal(c3?.company, "Standard Chartered");
+  assert.equal(c3?.location, "Jakarta Metropolitan Area");
+  assert.equal(c3?.workMode, "On-site");
+  assert.equal(c3?.quality, "partial");
+
+  const exported = JSON.parse(candidatesToSchemaVersion1Json(extracted.candidates)) as {
+    jobs: Array<{ id: string; workMode: string; company: string; location: string }>;
+  };
+  const exp1 = exported.jobs.find((j) => j.id === "linkedin:4200000001");
+  assert.equal(exp1?.company, "Cloud Software Group");
+  assert.equal(exp1?.location, "Indonesia");
+  assert.equal(exp1?.workMode, "Remote");
+});
