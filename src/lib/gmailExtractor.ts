@@ -331,15 +331,104 @@ function resolveSupportedJobLink(rawUrl: string): {
   };
 }
 
-function parseAnchorMetadata(anchorText: string, subject: string): {
+const GENERIC_ANCHOR_RE =
+  /^(view job|view jobs|apply|apply now|easy apply|see job|see more jobs|see all jobs|learn more|click here|save|save job|view all|get started|open)$/i;
+
+function normalizeTextForKey(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[\u2013\u2014]/g, "-")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function isPlaceholderCompany(company: string): boolean {
+  const norm = normalizeTextForKey(company);
+  return !norm || norm === "confirm from listing" || norm === "unknown" || norm === "unknown company";
+}
+
+function isPlaceholderLocation(location: string): boolean {
+  const norm = normalizeTextForKey(location);
+  return !norm || norm === "unknown";
+}
+
+function qualityRank(quality: JobQuality): number {
+  if (quality === "full") return 3;
+  if (quality === "partial") return 2;
+  return 1;
+}
+
+/**
+ * Computes a normalized deduplication fingerprint for a Gmail-extracted candidate
+ * so identical vacancies reposted with different tracking/job IDs or repeated
+ * across alert emails collapse into a single distinct candidate.
+ */
+export function computeCandidateDedupKey(cand: {
+  source: string;
+  title: string;
+  company: string;
+  location: string;
+}): string {
+  const sourceKey = normalizeTextForKey(cand.source);
+  const titleKey = normalizeTextForKey(cand.title);
+  const companyKey = isPlaceholderCompany(cand.company) ? "" : normalizeTextForKey(cand.company);
+  const locationKey = isPlaceholderLocation(cand.location) ? "" : normalizeTextForKey(cand.location);
+  return `${sourceKey}|${titleKey}|${companyKey}|${locationKey}`;
+}
+
+/**
+ * Returns true if `incoming` has richer metadata than `existing` (better quality,
+ * real company instead of placeholder, known location, or newer postedAt).
+ */
+export function isRicherCandidate(
+  incoming: GmailExtractedCandidate,
+  existing: GmailExtractedCandidate
+): boolean {
+  const qDiff = qualityRank(incoming.quality) - qualityRank(existing.quality);
+  if (qDiff !== 0) return qDiff > 0;
+
+  const incomingHasCompany = !isPlaceholderCompany(incoming.company);
+  const existingHasCompany = !isPlaceholderCompany(existing.company);
+  if (incomingHasCompany !== existingHasCompany) return incomingHasCompany;
+
+  const incomingHasLoc = !isPlaceholderLocation(incoming.location);
+  const existingHasLoc = !isPlaceholderLocation(existing.location);
+  if (incomingHasLoc !== existingHasLoc) return incomingHasLoc;
+
+  if (incoming.title.length !== existing.title.length && incoming.title.length <= 140) {
+    return incoming.title.length > existing.title.length;
+  }
+
+  return incoming.postedAt > existing.postedAt;
+}
+
+function parseTitleCompanyText(rawText: string): {
   title: string;
   company: string;
   location: string;
   quality: JobQuality;
-} {
-  const cleanAnchor = anchorText.replace(/\s+/g, " ").trim();
-  // Common alert formats: "Title at Company - Location" or "Title | Company | Location"
-  const pipeParts = cleanAnchor.split(/\s*[|·]\s*/).filter(Boolean);
+} | null {
+  const clean = rawText
+    .replace(/^(re:|fwd:|job alert:|new job alert:)\s*/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (!clean || clean.length < 4 || GENERIC_ANCHOR_RE.test(clean)) {
+    return null;
+  }
+
+  // Format: "Company is hiring: Role Title" (common LinkedIn alert format)
+  const hiringMatch = clean.match(/^(.+?)\s+is\s+hiring\s*:\s*(.+)$/i);
+  if (hiringMatch) {
+    const company = hiringMatch[1].trim().slice(0, 120);
+    const title = hiringMatch[2].trim().slice(0, 140);
+    if (title && company) {
+      return { title, company, location: "Unknown", quality: "partial" };
+    }
+  }
+
+  // Format: "Title | Company | Location" or "Title · Company · Location"
+  const pipeParts = clean.split(/\s*[|·]\s*/).filter(Boolean);
   if (pipeParts.length >= 2) {
     return {
       title: pipeParts[0].slice(0, 140),
@@ -349,7 +438,8 @@ function parseAnchorMetadata(anchorText: string, subject: string): {
     };
   }
 
-  const atMatch = cleanAnchor.match(/^(.+?)\s+at\s+([^(-]+?)(?:\s*[-,(]\s*(.+?)\)?)?$/i);
+  // Format: "Title at Company - Location" or "Title at Company"
+  const atMatch = clean.match(/^(.+?)\s+at\s+([^(-]+?)(?:\s*(?:[-,(]|\u2013|\u2014)\s*(.+?)\)?)?$/i);
   if (atMatch) {
     return {
       title: atMatch[1].trim().slice(0, 140),
@@ -359,18 +449,41 @@ function parseAnchorMetadata(anchorText: string, subject: string): {
     };
   }
 
-  if (cleanAnchor && cleanAnchor.length >= 4 && !/^(view job|apply now|see job|learn more|click here)$/i.test(cleanAnchor)) {
-    return {
-      title: cleanAnchor.slice(0, 140),
-      company: "Confirm from listing",
-      location: "Unknown",
-      quality: "unavailable",
-    };
-  }
-
-  const cleanSubject = subject.replace(/^(re:|fwd:|job alert:)\s*/i, "").trim();
   return {
-    title: (cleanSubject || "Untitled vacancy from alert").slice(0, 140),
+    title: clean.slice(0, 140),
+    company: "Confirm from listing",
+    location: "Unknown",
+    quality: "unavailable",
+  };
+}
+
+function parseAnchorMetadata(anchorTexts: string[], subject: string): {
+  title: string;
+  company: string;
+  location: string;
+  quality: JobQuality;
+} {
+  // Prefer the richest non-generic anchor text among all links sharing this canonical job ID
+  let best: { title: string; company: string; location: string; quality: JobQuality } | null = null;
+  for (const text of anchorTexts) {
+    const parsed = parseTitleCompanyText(text);
+    if (!parsed) continue;
+    if (
+      !best ||
+      qualityRank(parsed.quality) > qualityRank(best.quality) ||
+      (qualityRank(parsed.quality) === qualityRank(best.quality) &&
+        parsed.title.length > best.title.length)
+    ) {
+      best = parsed;
+    }
+  }
+  if (best) return best;
+
+  const fromSubject = parseTitleCompanyText(subject);
+  if (fromSubject) return fromSubject;
+
+  return {
+    title: "Untitled vacancy from alert",
     company: "Confirm from listing",
     location: "Unknown",
     quality: "unavailable",
@@ -394,12 +507,16 @@ export function extractVacanciesFromGmailMessage(
   const { plainText, htmlText } = parseMimeMessageParts(message.payload);
   const rawLinks = extractRawLinksFromContent(htmlText, plainText);
 
-  const candidates: GmailExtractedCandidate[] = [];
   const rejected: GmailRejectedLink[] = [];
-  const seenIds = new Set<string>();
+  const groupedById = new Map<
+    string,
+    { resolved: ResolvedSourceLink; anchorTexts: string[]; count: number }
+  >();
   let extractedLinks = 0;
   let duplicateLinks = 0;
 
+  // Step 1: Resolve all links and group by canonical job ID so empty logo links
+  // never shadow the real title/company anchor text for the same listing.
   rawLinks.forEach((link, idx) => {
     const resolution = resolveSupportedJobLink(link.rawUrl);
     if (!resolution.resolved) {
@@ -414,15 +531,31 @@ export function extractVacanciesFromGmailMessage(
 
     extractedLinks += 1;
     const item = resolution.resolved;
-
-    if (seenIds.has(item.id)) {
+    const existing = groupedById.get(item.id);
+    if (existing) {
       duplicateLinks += 1;
+      existing.count += 1;
+      if (link.anchorText) {
+        existing.anchorTexts.push(link.anchorText);
+      }
       return;
     }
-    seenIds.add(item.id);
 
-    const meta = parseAnchorMetadata(link.anchorText, subject);
-    candidates.push({
+    groupedById.set(item.id, {
+      resolved: item,
+      anchorTexts: link.anchorText ? [link.anchorText] : [],
+      count: 1,
+    });
+  });
+
+  // Step 2: Build candidates and collapse exact semantic duplicates (e.g., multiple
+  // LinkedIn IDs in the same alert falling back to the identical title/company/location).
+  const dedupedByContent = new Map<string, GmailExtractedCandidate>();
+
+  for (const group of groupedById.values()) {
+    const item = group.resolved;
+    const meta = parseAnchorMetadata(group.anchorTexts, subject);
+    const candidate: GmailExtractedCandidate = {
       id: item.id,
       title: meta.title,
       company: meta.company,
@@ -438,11 +571,22 @@ export function extractVacanciesFromGmailMessage(
           : `Title-only link extracted from ${item.source} alert email. Retrieve full description before scoring.`,
       messageDigest,
       ambiguous: item.ambiguous,
-    });
-  });
+    };
+
+    const contentKey = computeCandidateDedupKey(candidate);
+    const prior = dedupedByContent.get(contentKey);
+    if (prior) {
+      duplicateLinks += 1;
+      if (isRicherCandidate(candidate, prior)) {
+        dedupedByContent.set(contentKey, candidate);
+      }
+      continue;
+    }
+    dedupedByContent.set(contentKey, candidate);
+  }
 
   return {
-    candidates,
+    candidates: Array.from(dedupedByContent.values()),
     rejected,
     extractedLinks,
     duplicateLinks,

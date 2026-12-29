@@ -1,7 +1,9 @@
 import {
+  computeCandidateDedupKey,
   computeLocalMessageDigest,
   extractVacanciesFromGmailMessage,
   getHeaderValue,
+  isRicherCandidate,
 } from "./gmailExtractor.ts";
 import type { GmailMessageInput } from "./gmailExtractor.ts";
 import type {
@@ -277,10 +279,10 @@ export async function scanGmailJobAlerts(params: ScanGmailParams): Promise<Gmail
   }
 
   const alreadySet = new Set(alreadyScannedDigests);
-  const candidates: GmailExtractedCandidate[] = [];
+  const candidatesById = new Map<string, GmailExtractedCandidate>();
+  const idByContentKey = new Map<string, string>();
   const rejected: GmailRejectedLink[] = [];
   const scannedMessageDigests: string[] = [];
-  const seenJobIds = new Set<string>();
 
   let emailsInspected = 0;
   let emailsSkippedAlreadyScanned = 0;
@@ -342,12 +344,38 @@ export async function scanGmailJobAlerts(params: ScanGmailParams): Promise<Gmail
         rejected.push(...extracted.rejected);
 
         for (const cand of extracted.candidates) {
-          if (seenJobIds.has(cand.id)) {
+          const contentKey = computeCandidateDedupKey(cand);
+
+          // Layer 1: Exact canonical listing ID deduplication
+          const existingById = candidatesById.get(cand.id);
+          if (existingById) {
             duplicateLinks += 1;
+            if (isRicherCandidate(cand, existingById)) {
+              const oldKey = computeCandidateDedupKey(existingById);
+              if (oldKey !== contentKey && idByContentKey.get(oldKey) === existingById.id) {
+                idByContentKey.delete(oldKey);
+              }
+              candidatesById.set(cand.id, cand);
+              idByContentKey.set(contentKey, cand.id);
+            }
             continue;
           }
-          seenJobIds.add(cand.id);
-          candidates.push(cand);
+
+          // Layer 2: Exact normalized content fingerprint deduplication
+          const existingIdForContent = idByContentKey.get(contentKey);
+          if (existingIdForContent) {
+            duplicateLinks += 1;
+            const existingByContent = candidatesById.get(existingIdForContent);
+            if (existingByContent && isRicherCandidate(cand, existingByContent)) {
+              candidatesById.delete(existingIdForContent);
+              candidatesById.set(cand.id, cand);
+              idByContentKey.set(contentKey, cand.id);
+            }
+            continue;
+          }
+
+          candidatesById.set(cand.id, cand);
+          idByContentKey.set(contentKey, cand.id);
         }
       } catch (err) {
         if (err instanceof GmailClientError && err.code === "CANCELLED") {
@@ -360,6 +388,8 @@ export async function scanGmailJobAlerts(params: ScanGmailParams): Promise<Gmail
   };
 
   await Promise.all(Array.from({ length: Math.min(concurrency, messageIds.length || 1) }, worker));
+
+  const candidates = Array.from(candidatesById.values());
 
   return {
     candidates,

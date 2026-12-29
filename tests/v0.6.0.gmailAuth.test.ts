@@ -607,3 +607,105 @@ test("PR C: Trial metrics count rejected links and keep scannedMessageIds out of
   assert.ok(!hecaProfile.includes(digest));
   assert.ok(!hecaPrompt.includes(digest));
 });
+
+test("PR C: Deduplicates repeated LinkedIn alert jobs across IDs/emails and prefers richest anchor metadata", async () => {
+  const ownerKey = computeAccountOwnerKey("https://accounts.google.com", "acct-dedup");
+
+  // Email 1: logo link (empty text) appears BEFORE title link for same ID,
+  // plus 3 different IDs that fall back to the same subject title
+  const html1 = `
+    <html><body>
+      <a href="https://www.linkedin.com/comm/jobs/view/4100000001/"><img src="logo.png" /></a>
+      <a href="https://www.linkedin.com/comm/jobs/view/4100000001/?trk=title">EY is hiring: Tax – Senior Full Stack Developer</a>
+      <a href="https://www.linkedin.com/comm/jobs/view/4100000002/">View job</a>
+      <a href="https://www.linkedin.com/comm/jobs/view/4100000003/">Apply now</a>
+      <a href="https://www.linkedin.com/comm/jobs/view/4100000004/">Easy Apply</a>
+    </body></html>
+  `;
+
+  // Email 2: Same role reposted with a different LinkedIn ID + Baker Hughes role repeated twice
+  const html2 = `
+    <html><body>
+      <a href="https://www.linkedin.com/comm/jobs/view/4100000099/">EY is hiring: Tax – Senior Full Stack Developer</a>
+      <a href="https://www.linkedin.com/comm/jobs/view/4100000101/">Services Team leader – Technical Support at Baker Hughes</a>
+      <a href="https://www.linkedin.com/comm/jobs/view/4100000102/">Services Team leader – Technical Support at Baker Hughes</a>
+    </body></html>
+  `;
+
+  const msg1: GmailMessageInput = {
+    id: "gmail-dedup-1",
+    internalDate: String(Date.UTC(2026, 11, 27, 8, 0, 0)),
+    payload: {
+      mimeType: "text/html",
+      headers: [
+        { name: "From", value: "LinkedIn <jobalerts-noreply@linkedin.com>" },
+        { name: "Subject", value: "SUN PHARMA Cluster IT Lead" },
+      ],
+      body: { data: toBase64Url(html1) },
+    },
+  };
+
+  const msg2: GmailMessageInput = {
+    id: "gmail-dedup-2",
+    internalDate: String(Date.UTC(2026, 11, 28, 8, 0, 0)),
+    payload: {
+      mimeType: "text/html",
+      headers: [
+        { name: "From", value: "LinkedIn <jobalerts-noreply@linkedin.com>" },
+        { name: "Subject", value: "Services Team leader – Technical Support at Baker Hughes" },
+      ],
+      body: { data: toBase64Url(html2) },
+    },
+  };
+
+  const mockFetch: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.endsWith("/profile")) {
+      return new Response(JSON.stringify({ emailAddress: "candidate@example.com" }), { status: 200 });
+    }
+    if (url.includes("/messages?")) {
+      return new Response(
+        JSON.stringify({ messages: [{ id: "gmail-dedup-1" }, { id: "gmail-dedup-2" }] }),
+        { status: 200 }
+      );
+    }
+    if (url.includes("gmail-dedup-1") && url.includes("format=metadata")) {
+      return new Response(JSON.stringify({ id: "gmail-dedup-1", payload: { headers: msg1.payload!.headers } }), { status: 200 });
+    }
+    if (url.includes("gmail-dedup-2") && url.includes("format=metadata")) {
+      return new Response(JSON.stringify({ id: "gmail-dedup-2", payload: { headers: msg2.payload!.headers } }), { status: 200 });
+    }
+    if (url.includes("gmail-dedup-1") && url.includes("format=full")) {
+      return new Response(JSON.stringify(msg1), { status: 200 });
+    }
+    if (url.includes("gmail-dedup-2") && url.includes("format=full")) {
+      return new Response(JSON.stringify(msg2), { status: 200 });
+    }
+    return new Response("Not found", { status: 404 });
+  };
+
+  const result = await scanGmailJobAlerts({
+    accessToken: "fake-token",
+    expectedEmail: "candidate@example.com",
+    ownerKey,
+    filter: { days: 7, senders: ["linkedin"], label: "", recruiterSender: "", maxMessages: 10 },
+    alreadyScannedDigests: [],
+    fetchImpl: mockFetch,
+  });
+
+  // 8 total links across 2 emails -> exactly 3 distinct roles, 5 duplicates
+  assert.equal(result.stats.extractedLinks, 8);
+  assert.equal(result.candidates.length, 3);
+  assert.equal(result.stats.duplicateLinks, 5);
+
+  const ey = result.candidates.find((c) => c.company === "EY");
+  assert.ok(ey, "Should parse EY from 'EY is hiring: ...' even when logo link came first");
+  assert.equal(ey?.title, "Tax – Senior Full Stack Developer");
+
+  const baker = result.candidates.find((c) => c.company === "Baker Hughes");
+  assert.ok(baker, "Should parse Baker Hughes from '... at Baker Hughes'");
+  assert.equal(baker?.title, "Services Team leader – Technical Support");
+
+  const sunPharma = result.candidates.find((c) => c.title === "SUN PHARMA Cluster IT Lead");
+  assert.ok(sunPharma, "3 fallback links with identical subject collapse into 1 distinct role");
+});
