@@ -1,4 +1,5 @@
 import {
+  DEFAULT_APPLICATION_SETTINGS,
   DEFAULT_TIME_ZONE,
   EMPTY_TRIAL_STATE,
   INITIAL_WORKSPACE,
@@ -6,6 +7,8 @@ import {
 } from "./seedData.ts";
 import type {
   AnalysisSnapshot,
+  ApplicationEvent,
+  ApplicationInboxSettings,
   ApplicationStage,
   BackupPreview,
   CandidateProfile,
@@ -215,7 +218,103 @@ function normalizeTrial(raw: Partial<TrialState> | undefined): TrialState {
   };
 }
 
+function normalizeApplicationSettings(
+  raw: Partial<ApplicationInboxSettings> | undefined
+): ApplicationInboxSettings {
+  if (!raw || typeof raw !== "object") {
+    return structuredClone(DEFAULT_APPLICATION_SETTINGS);
+  }
+  return {
+    autoApplyVerifiedReceipts: Boolean(raw.autoApplyVerifiedReceipts),
+    enabledAutoTemplates: Array.isArray(raw.enabledAutoTemplates)
+      ? raw.enabledAutoTemplates.filter((t): t is string => typeof t === "string" && t.trim().length > 0)
+      : [],
+    pollingEnabled: Boolean(raw.pollingEnabled),
+    aiConsentGranted: Boolean(raw.aiConsentGranted),
+    aiPolicyReviewed: Boolean(raw.aiPolicyReviewed),
+  };
+}
+
+function normalizeApplicationEvents(raw: unknown): ApplicationEvent[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ApplicationEvent[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const ev = item as Partial<ApplicationEvent>;
+    if (typeof ev.id !== "string" || !ev.id.trim()) continue;
+    if (typeof ev.messageDigest !== "string" || !ev.messageDigest.trim()) continue;
+    // Strip any accidental disallowed raw-mail fields on restore/load
+    out.push({
+      id: ev.id.trim(),
+      messageDigest: ev.messageDigest.trim(),
+      dedupKey:
+        typeof ev.dedupKey === "string" && ev.dedupKey.trim()
+          ? ev.dedupKey.trim()
+          : `${ev.messageDigest}::${ev.kind ?? "UNKNOWN"}::${ev.primarySourceId ?? "none"}`,
+      kind: ev.kind ?? "UNKNOWN",
+      source: typeof ev.source === "string" ? ev.source.slice(0, 80) : "Email",
+      sourceTimestamp:
+        typeof ev.sourceTimestamp === "string" && ev.sourceTimestamp
+          ? ev.sourceTimestamp
+          : new Date().toISOString(),
+      capturedAt:
+        typeof ev.capturedAt === "string" && ev.capturedAt
+          ? ev.capturedAt
+          : new Date().toISOString(),
+      relativeDateAmbiguous: Boolean(ev.relativeDateAmbiguous),
+      jobId: typeof ev.jobId === "string" && ev.jobId.trim() ? ev.jobId.trim() : null,
+      candidateJobIds: Array.isArray(ev.candidateJobIds)
+        ? ev.candidateJobIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+        : undefined,
+      primarySourceId:
+        typeof ev.primarySourceId === "string" && ev.primarySourceId.trim()
+          ? ev.primarySourceId.trim()
+          : null,
+      roleLabel: typeof ev.roleLabel === "string" ? ev.roleLabel.slice(0, 140) : "Unknown role",
+      companyLabel:
+        typeof ev.companyLabel === "string" ? ev.companyLabel.slice(0, 120) : "Unknown employer",
+      proposedStage:
+        ev.proposedStage && VALID_STAGES.includes(ev.proposedStage) ? ev.proposedStage : null,
+      method: ev.method === "deepseek" || ev.method === "manual" ? ev.method : "rule",
+      reasonCode: ev.reasonCode ?? "MANUAL_REVIEW",
+      reasonDetail: typeof ev.reasonDetail === "string" ? ev.reasonDetail.slice(0, 260) : "",
+      senderAuthenticated: Boolean(ev.senderAuthenticated),
+      templateId: typeof ev.templateId === "string" ? ev.templateId : null,
+      confidence:
+        typeof ev.confidence === "number" && Number.isFinite(ev.confidence)
+          ? Math.min(1, Math.max(0, ev.confidence))
+          : null,
+      disposition:
+        ev.disposition === "auto_applied" ||
+        ev.disposition === "confirmed" ||
+        ev.disposition === "ignored" ||
+        ev.disposition === "undone" ||
+        ev.disposition === "conflict"
+          ? ev.disposition
+          : "pending",
+      priorStage: ev.priorStage && VALID_STAGES.includes(ev.priorStage) ? ev.priorStage : null,
+      newStage: ev.newStage && VALID_STAGES.includes(ev.newStage) ? ev.newStage : null,
+      stageEventId: typeof ev.stageEventId === "string" ? ev.stageEventId : null,
+      undoneByEventId: typeof ev.undoneByEventId === "string" ? ev.undoneByEventId : null,
+      language: ev.language === "en" || ev.language === "id" ? ev.language : "unknown",
+      forwardedOrQuoted: Boolean(ev.forwardedOrQuoted),
+    });
+  }
+  return out;
+}
+
 export function normalizeWorkspaceState(raw: Partial<WorkspaceState>): WorkspaceState {
+  const applicationEvents = normalizeApplicationEvents(raw.applicationEvents);
+  const applicationEventMessageDigests = Array.isArray(raw.applicationEventMessageDigests)
+    ? Array.from(
+        new Set(
+          raw.applicationEventMessageDigests.filter(
+            (x): x is string => typeof x === "string" && x.length > 0
+          )
+        )
+      )
+    : Array.from(new Set(applicationEvents.map((e) => e.messageDigest)));
+
   return {
     schemaVersion: 1,
     cleared: Boolean(raw.cleared),
@@ -224,6 +323,9 @@ export function normalizeWorkspaceState(raw: Partial<WorkspaceState>): Workspace
     profile: normalizeProfile(raw.profile),
     jobs: Array.isArray(raw.jobs) ? raw.jobs.map((j, i) => normalizeJob(j, i)) : [],
     trial: normalizeTrial(raw.trial),
+    applicationEvents,
+    applicationEventMessageDigests,
+    applicationSettings: normalizeApplicationSettings(raw.applicationSettings),
   };
 }
 
@@ -469,6 +571,7 @@ export function parseAndPreviewBackup(rawText: string): BackupPreview {
     trialBatchCount: normalized.trial.batches.length,
     timeLogCount: normalized.trial.timeLogs.length,
     frozenCount: normalized.trial.frozenTopTen.length,
+    applicationEventCount: (normalized.applicationEvents ?? []).length,
     workspace: normalized,
   };
 }

@@ -33,12 +33,19 @@ export interface RequirementEvidence {
   evidence: string;
 }
 
+export type ApplicationEventMethod = "rule" | "deepseek" | "manual";
+
 export interface StageEvent {
   id: string;
   fromStage: ApplicationStage | null;
   toStage: ApplicationStage;
   at: string;
   note?: string;
+  sourceTimestamp?: string;
+  applicationEventId?: string;
+  method?: ApplicationEventMethod;
+  compensatesEventId?: string;
+  activityOnly?: boolean;
 }
 
 export interface AnalysisSnapshot {
@@ -169,6 +176,9 @@ export interface WorkspaceState {
   lastImport: string | null;
   lastBackupAt?: string | null;
   trial: TrialState;
+  applicationEvents?: ApplicationEvent[];
+  applicationEventMessageDigests?: string[];
+  applicationSettings?: ApplicationInboxSettings;
 }
 
 export interface WorkspaceBackupEnvelope {
@@ -191,6 +201,7 @@ export interface BackupPreview {
   trialBatchCount: number;
   timeLogCount: number;
   frozenCount: number;
+  applicationEventCount: number;
   workspace: WorkspaceState;
 }
 
@@ -293,4 +304,103 @@ export interface GmailScanResult {
   scannedMessageDigests: string[];
   stats: GmailScanStats;
 }
+
+export type ApplicationEventKind =
+  | "SUBMITTED"
+  | "VIEWED"
+  | "CV_DOWNLOADED"
+  | "SCREENING_INVITATION"
+  | "INTERVIEW_INVITATION"
+  | "REJECTED"
+  | "OFFER"
+  | "WITHDRAWN"
+  | "ACCEPTED"
+  | "INCOMPLETE"
+  | "JOB_ALERT"
+  | "OTHER"
+  | "UNKNOWN";
+
+export type ApplicationEventDisposition =
+  | "pending"
+  | "auto_applied"
+  | "confirmed"
+  | "ignored"
+  | "undone"
+  | "conflict";
+
+export type ApplicationEventReasonCode =
+  | "VERIFIED_SUBMISSION"
+  | "VIEWED_NOTICE"
+  | "CV_DOWNLOADED"
+  | "INVITATION"
+  | "REJECTION"
+  | "OFFER"
+  | "NEGATED_SUBMISSION"
+  | "REMINDER_OR_ALERT"
+  | "UNVERIFIED_SENDER"
+  | "FORWARDED_OR_QUOTED"
+  | "AMBIGUOUS_MATCH"
+  | "MISSING_JOB"
+  | "HISTORY_CONFLICT"
+  | "AI_CLASSIFIED"
+  | "MANUAL_REVIEW"
+  | "OTHER";
+
+export interface ApplicationEvent {
+  id: string;
+  messageDigest: string;
+  dedupKey: string;
+  kind: ApplicationEventKind;
+  source: string;
+  sourceTimestamp: string;
+  capturedAt: string;
+  relativeDateAmbiguous?: boolean;
+  jobId: string | null;
+  candidateJobIds?: string[];
+  primarySourceId?: string | null;
+  roleLabel: string;
+  companyLabel: string;
+  proposedStage: ApplicationStage | null;
+  method: ApplicationEventMethod;
+  reasonCode: ApplicationEventReasonCode;
+  reasonDetail: string;
+  senderAuthenticated: boolean;
+  templateId?: string | null;
+  confidence?: number | null;
+  disposition: ApplicationEventDisposition;
+  priorStage?: ApplicationStage | null;
+  newStage?: ApplicationStage | null;
+  stageEventId?: string | null;
+  undoneByEventId?: string | null;
+  language?: "en" | "id" | "unknown";
+  forwardedOrQuoted?: boolean;
+}
+
+export interface ApplicationInboxSettings {
+  autoApplyVerifiedReceipts: boolean;
+  enabledAutoTemplates: string[];
+  pollingEnabled: boolean;
+  aiConsentGranted: boolean;
+  aiPolicyReviewed: boolean;
+}
+
+export interface ApplicationScanStats {
+  emailsMatchedQuery: number;
+  emailsInspected: number;
+  emailsSkippedAlreadyScanned: number;
+  eventsFound: number;
+  autoApplied: number;
+  pending: number;
+  ignored: number;
+  failed: number;
+  cancelled: boolean;
+}
+
+export interface ApplicationScanResult {
+  events: ApplicationEvent[];
+  ephemeralExcerptsByEventId: Record<string, { language: "en" | "id" | "unknown"; rawText: string }>;
+  scannedEventDigests: string[];
+  stats: ApplicationScanStats;
+}
+
 

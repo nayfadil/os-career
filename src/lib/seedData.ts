@@ -1,6 +1,14 @@
-import type { TrialState, WorkspaceState } from "../types/career";
+import type { ApplicationInboxSettings, TrialState, WorkspaceState } from "../types/career.ts";
 
 export const DEFAULT_TIME_ZONE = "Asia/Kuala_Lumpur";
+
+export const DEFAULT_APPLICATION_SETTINGS: ApplicationInboxSettings = {
+  autoApplyVerifiedReceipts: false,
+  enabledAutoTemplates: [],
+  pollingEnabled: false,
+  aiConsentGranted: false,
+  aiPolicyReviewed: false,
+};
 
 export const EMPTY_TRIAL_STATE: TrialState = {
   startedAt: null,
@@ -21,6 +29,9 @@ export const INITIAL_WORKSPACE: WorkspaceState = {
     frozenTopTen: [],
     timeLogs: [],
   },
+  applicationEvents: [],
+  applicationEventMessageDigests: [],
+  applicationSettings: structuredClone(DEFAULT_APPLICATION_SETTINGS),
   profile: {
     name: "Ibnu Fadyla",
     title: "Senior Backend Developer",
@@ -285,6 +296,9 @@ export function createEmptyWorkspace(): WorkspaceState {
     cleared: true,
     lastImport: null,
     trial: structuredClone(EMPTY_TRIAL_STATE),
+    applicationEvents: [],
+    applicationEventMessageDigests: [],
+    applicationSettings: structuredClone(DEFAULT_APPLICATION_SETTINGS),
     profile: {
       name: "",
       title: "",

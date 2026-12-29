@@ -1,3 +1,4 @@
+import { parseApplicationEventFromMessage } from "./applicationEvents.ts";
 import {
   computeCandidateDedupKey,
   computeLocalMessageDigest,
@@ -8,6 +9,8 @@ import {
 import type { GmailMessageInput } from "./gmailExtractor.ts";
 import type {
   AlertSenderKey,
+  ApplicationEvent,
+  ApplicationScanResult,
   GmailExtractedCandidate,
   GmailRejectedLink,
   GmailScanFilter,
@@ -404,6 +407,191 @@ export async function scanGmailJobAlerts(params: ScanGmailParams): Promise<Gmail
       rejectedLinks: rejected.length,
       uniqueRoles: candidates.length,
       truncatedByCap,
+      cancelled,
+    },
+  };
+}
+
+/**
+ * Builds an independent Gmail query for application status correspondence (receipts,
+ * viewed notices, interviews, rejections, offers) using a 7-day default lookback.
+ * Strictly separate from job discovery alert scans.
+ */
+export function buildApplicationUpdatesQuery(
+  days = 7,
+  nowEpochSec = Math.floor(Date.now() / 1000)
+): string {
+  const safeDays = Math.min(30, Math.max(1, Math.floor(days || 7)));
+  const afterEpoch = nowEpochSec - safeDays * 86400;
+  const phrases = [
+    '"your application was sent"',
+    '"application submitted"',
+    '"thanks for applying"',
+    '"thank you for applying"',
+    '"your application was viewed"',
+    '"downloaded your resume"',
+    '"interview invitation"',
+    '"technical interview"',
+    '"screening call"',
+    '"not moving forward"',
+    '"job offer"',
+    '"lamaran anda"',
+    '"undangan wawancara"',
+    '"penawaran kerja"',
+  ];
+  return `after:${afterEpoch} -in:spam -in:trash (${phrases.join(" OR ")})`;
+}
+
+export interface ScanApplicationUpdatesParams {
+  accessToken: string;
+  expectedEmail: string;
+  ownerKey: string;
+  days?: number;
+  maxMessages?: number;
+  alreadyProcessedEventDigests: string[];
+  signal?: AbortSignal;
+  fetchImpl?: typeof fetch;
+  onProgress?: (statusText: string) => void;
+}
+
+/**
+ * Scans read-only Gmail correspondence for application status events,
+ * preserving full Authentication-Results headers for sender verification
+ * and keeping event digests strictly separate from discovery scannedMessageIds.
+ */
+export async function scanGmailApplicationUpdates(
+  params: ScanApplicationUpdatesParams
+): Promise<ApplicationScanResult> {
+  const {
+    accessToken,
+    expectedEmail,
+    ownerKey,
+    days = 7,
+    maxMessages = 25,
+    alreadyProcessedEventDigests,
+    signal,
+    fetchImpl = fetch,
+    onProgress,
+  } = params;
+
+  onProgress?.("Verifying authorized Gmail mailbox...");
+  await verifyGmailMailbox(accessToken, expectedEmail, fetchImpl, signal);
+
+  const cap = Math.min(100, Math.max(1, Math.floor(maxMessages || 25)));
+  const query = buildApplicationUpdatesQuery(days);
+  const messageIds: string[] = [];
+  let pageToken: string | undefined;
+
+  onProgress?.("Listing recent application correspondence...");
+  while (messageIds.length < cap) {
+    const remaining = cap - messageIds.length;
+    const listUrl = new URL(`${GMAIL_API_BASE}/messages`);
+    listUrl.searchParams.set("q", query);
+    listUrl.searchParams.set("maxResults", String(Math.min(50, remaining)));
+    if (pageToken) listUrl.searchParams.set("pageToken", pageToken);
+
+    const page = await fetchGmailJson<{
+      messages?: Array<{ id: string }>;
+      nextPageToken?: string;
+    }>(listUrl.toString(), accessToken, fetchImpl, signal);
+
+    for (const msg of page.messages ?? []) {
+      if (messageIds.length >= cap) break;
+      if (msg.id) messageIds.push(msg.id);
+    }
+
+    if (!page.nextPageToken || messageIds.length >= cap) break;
+    pageToken = page.nextPageToken;
+  }
+
+  const alreadySet = new Set(alreadyProcessedEventDigests);
+  const events: ApplicationEvent[] = [];
+  const ephemeralExcerptsByEventId: Record<
+    string,
+    { language: "en" | "id" | "unknown"; rawText: string }
+  > = {};
+  const scannedEventDigests: string[] = [];
+
+  let emailsInspected = 0;
+  let emailsSkippedAlreadyScanned = 0;
+  let ignored = 0;
+  let failed = 0;
+  let cancelled = false;
+
+  const concurrency = 3;
+  let cursor = 0;
+
+  const worker = async () => {
+    while (cursor < messageIds.length) {
+      if (signal?.aborted) {
+        cancelled = true;
+        return;
+      }
+      const idx = cursor;
+      cursor += 1;
+      const msgId = messageIds[idx];
+      const digest = computeLocalMessageDigest(ownerKey, msgId);
+
+      if (alreadySet.has(digest)) {
+        emailsSkippedAlreadyScanned += 1;
+        continue;
+      }
+
+      try {
+        onProgress?.(`Inspecting update ${idx + 1} of ${messageIds.length}...`);
+        const fullUrl = `${GMAIL_API_BASE}/messages/${encodeURIComponent(msgId)}?format=full`;
+        const fullMsg = await fetchGmailJson<GmailMessageInput>(
+          fullUrl,
+          accessToken,
+          fetchImpl,
+          signal
+        );
+
+        emailsInspected += 1;
+        scannedEventDigests.push(digest);
+
+        const parsed = parseApplicationEventFromMessage(fullMsg, ownerKey);
+        events.push(parsed.event);
+        if (parsed.event.disposition === "ignored") {
+          ignored += 1;
+        }
+        if (parsed.ephemeralRawText) {
+          ephemeralExcerptsByEventId[parsed.event.id] = {
+            language: parsed.language,
+            rawText: parsed.ephemeralRawText,
+          };
+        }
+      } catch (err) {
+        if (err instanceof GmailClientError && err.code === "CANCELLED") {
+          cancelled = true;
+          return;
+        }
+        if (
+          err instanceof GmailClientError &&
+          (err.code === "TOKEN_EXPIRED" || err.code === "PERMISSION_DENIED" || err.code === "MAILBOX_MISMATCH")
+        ) {
+          throw err;
+        }
+        failed += 1;
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: Math.min(concurrency, messageIds.length || 1) }, worker));
+
+  return {
+    events,
+    ephemeralExcerptsByEventId,
+    scannedEventDigests,
+    stats: {
+      emailsMatchedQuery: messageIds.length,
+      emailsInspected,
+      emailsSkippedAlreadyScanned,
+      eventsFound: events.length,
+      autoApplied: 0,
+      pending: events.filter((e) => e.disposition === "pending").length,
+      ignored,
+      failed,
       cancelled,
     },
   };
