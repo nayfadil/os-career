@@ -22,7 +22,21 @@ import {
   sanitizeHttpsUrlWithInfo,
   stageLabel,
 } from "@/lib/jobService";
-import { INITIAL_WORKSPACE, createEmptyWorkspace } from "@/lib/seedData";
+import type { AiApplicationEventOutput } from "@/lib/aiEventSchema";
+import {
+  DEFAULT_APPLICATION_SETTINGS,
+  INITIAL_WORKSPACE,
+  createEmptyWorkspace,
+} from "@/lib/seedData";
+import {
+  applyStageTransition,
+  confirmApplicationEventInWorkspace,
+  createMinimalJobFromEventInWorkspace,
+  ignoreApplicationEventInWorkspace,
+  ingestApplicationEventsToWorkspace,
+  runWithWorkspaceLock,
+  undoApplicationEventInWorkspace,
+} from "@/lib/stageReducer";
 import {
   clearPersistedWorkspace,
   getStorageKeyForOwner,
@@ -39,6 +53,8 @@ import {
   serializeRedactedTrialSummary,
 } from "@/lib/trialMetrics";
 import type {
+  ApplicationEvent,
+  ApplicationInboxSettings,
   ApplicationStage,
   AuthSessionResponse,
   BackupPreview,
@@ -85,10 +101,24 @@ export interface PendingAccountLink {
   guestJobCount: number;
 }
 
+export interface AiServerStatus {
+  aiEnabled: boolean;
+  emailAnalysisEnabled: boolean;
+  configured: boolean;
+  dailyRequestLimit: number;
+  remainingToday: number | null;
+}
+
+export interface EphemeralEventExcerpt {
+  language: "en" | "id" | "unknown";
+  rawText: string;
+}
+
 interface WorkspaceContextValue {
   state: WorkspaceState;
   isLoading: boolean;
   authSession: AuthSessionResponse;
+  aiServerStatus: AiServerStatus;
   activeOwnerKey: string | null;
   pendingAccountLink: PendingAccountLink | null;
   exportGuestBackup: () => void;
@@ -110,6 +140,32 @@ interface WorkspaceContextValue {
     scanResult: GmailScanResult,
     manuallyConfirmedValidLinks: number
   ) => ImportSummary;
+  ephemeralExcerpts: Record<string, EphemeralEventExcerpt>;
+  ingestApplicationEvents: (
+    incomingEvents: ApplicationEvent[],
+    scannedEventDigests: string[],
+    ephemeralByEventId?: Record<string, EphemeralEventExcerpt>
+  ) => Promise<{
+    addedEvents: number;
+    autoAppliedCount: number;
+    pendingCount: number;
+    ignoredCount: number;
+    skippedDuplicateCount: number;
+  }>;
+  confirmApplicationEvent: (
+    eventId: string,
+    targetJobId: string,
+    targetStage?: ApplicationStage | null
+  ) => { ok: boolean; message: string };
+  ignoreApplicationEvent: (eventId: string) => void;
+  undoApplicationEvent: (eventId: string) => { ok: boolean; message: string };
+  createMinimalJobFromEvent: (
+    eventId: string,
+    overrides: { title: string; company: string; location?: string }
+  ) => { ok: boolean; jobId?: string; error?: string };
+  updateApplicationSettings: (patch: Partial<ApplicationInboxSettings>) => void;
+  applyAiSuggestionToEvent: (eventId: string, suggestion: AiApplicationEventOutput) => void;
+  refreshAiServerStatus: () => Promise<void>;
   storageError: string | null;
   corruptedRaw: string | null;
   dismissStorageError: () => void;
@@ -179,6 +235,14 @@ const DEFAULT_AUTH_SESSION: AuthSessionResponse = {
   googleClientIdConfigured: false,
 };
 
+const DEFAULT_AI_STATUS: AiServerStatus = {
+  aiEnabled: false,
+  emailAnalysisEnabled: false,
+  configured: false,
+  dailyRequestLimit: 50,
+  remainingToday: null,
+};
+
 function downloadJsonFile(content: string, filename: string) {
   const blob = new Blob([content], { type: "application/json" });
   const url = URL.createObjectURL(blob);
@@ -193,6 +257,10 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<WorkspaceState>(() => structuredClone(INITIAL_WORKSPACE));
   const [isLoading, setIsLoading] = useState(true);
   const [authSession, setAuthSession] = useState<AuthSessionResponse>(DEFAULT_AUTH_SESSION);
+  const [aiServerStatus, setAiServerStatus] = useState<AiServerStatus>(DEFAULT_AI_STATUS);
+  const [ephemeralExcerpts, setEphemeralExcerpts] = useState<Record<string, EphemeralEventExcerpt>>(
+    {}
+  );
   const [activeOwnerKey, setActiveOwnerKey] = useState<string | null>(null);
   const [pendingAccountLink, setPendingAccountLink] = useState<PendingAccountLink | null>(null);
   const [gmailAccessToken, setGmailAccessToken] = useState<string | null>(null);
@@ -212,6 +280,18 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const sessionGenRef = useRef(0);
   const gmailScanAbortRef = useRef<AbortController | null>(null);
 
+  const refreshAiServerStatus = useCallback(async () => {
+    try {
+      const res = await fetch("/api/ai/status", { cache: "no-store" });
+      if (res.ok) {
+        const data = (await res.json()) as AiServerStatus;
+        setAiServerStatus(data);
+      }
+    } catch {
+      // Offline or local fallback
+    }
+  }, []);
+
   const registerGmailScanController = useCallback((controller: AbortController | null) => {
     gmailScanAbortRef.current = controller;
   }, []);
@@ -223,6 +303,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     }
     setGmailAccessToken(null);
     setGmailVerifiedEmail(null);
+    setEphemeralExcerpts({});
     if (reason) {
       setGmailAuthError(reason);
     }
@@ -246,6 +327,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       if (cancelled) return;
 
       setAuthSession(nextSession);
+      void refreshAiServerStatus();
 
       if (nextSession.authenticated && nextSession.user) {
         const ownerKey = nextSession.user.ownerKey;
@@ -290,7 +372,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [refreshAiServerStatus]);
 
   // Cross-tab storage guard for the currently active owner only
   useEffect(() => {
@@ -391,6 +473,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     setGmailVerifiedEmail(null);
     setGmailAuthError(null);
     setGmailRevokeWarning(null);
+    setEphemeralExcerpts({});
     setSelectedJobId(null);
     setPendingAccountLink(null);
 
@@ -498,6 +581,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     setGmailAccessToken(null);
     setGmailVerifiedEmail(null);
     setGmailAuthError(null);
+    setEphemeralExcerpts({});
 
     if (!tokenToRevoke) {
       notify("Gmail connection cleared.");
@@ -614,27 +698,203 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
 
   const updateJobStage = useCallback(
     (id: string, nextStage: ApplicationStage, note?: string) => {
+      let didChange = false;
+      commit((prev) => {
+        const res = applyStageTransition(prev, {
+          jobId: id,
+          nextStage,
+          note,
+          method: "manual",
+        });
+        didChange = res.changed;
+        return res.state;
+      });
+      if (didChange) {
+        notify(`Moved to ${stageLabel(nextStage)}.`);
+      }
+    },
+    [commit, notify]
+  );
+
+  const ingestApplicationEvents = useCallback(
+    async (
+      incomingEvents: ApplicationEvent[],
+      scannedEventDigests: string[],
+      ephemeralByEventId?: Record<string, EphemeralEventExcerpt>
+    ) => {
+      const ownerAtStart = activeOwnerKeyRef.current;
+      const genAtStart = sessionGenRef.current;
+
+      return runWithWorkspaceLock(ownerAtStart, () => {
+        if (
+          activeOwnerKeyRef.current !== ownerAtStart ||
+          sessionGenRef.current !== genAtStart
+        ) {
+          return {
+            addedEvents: 0,
+            autoAppliedCount: 0,
+            pendingCount: 0,
+            ignoredCount: 0,
+            skippedDuplicateCount: 0,
+          };
+        }
+
+        let summary = {
+          addedEvents: 0,
+          autoAppliedCount: 0,
+          pendingCount: 0,
+          ignoredCount: 0,
+          skippedDuplicateCount: 0,
+        };
+
+        commit((prev) => {
+          const outcome = ingestApplicationEventsToWorkspace(
+            prev,
+            incomingEvents,
+            scannedEventDigests
+          );
+          summary = {
+            addedEvents: outcome.addedEvents,
+            autoAppliedCount: outcome.autoAppliedCount,
+            pendingCount: outcome.pendingCount,
+            ignoredCount: outcome.ignoredCount,
+            skippedDuplicateCount: outcome.skippedDuplicateCount,
+          };
+          return outcome.state;
+        });
+
+        if (ephemeralByEventId && Object.keys(ephemeralByEventId).length > 0) {
+          setEphemeralExcerpts((prev) => ({ ...prev, ...ephemeralByEventId }));
+        }
+
+        return summary;
+      });
+    },
+    [commit]
+  );
+
+  const confirmApplicationEvent = useCallback(
+    (
+      eventId: string,
+      targetJobId: string,
+      targetStage?: ApplicationStage | null
+    ): { ok: boolean; message: string } => {
+      let outcome: { ok: boolean; message: string } = {
+        ok: false,
+        message: "Could not confirm event.",
+      };
+      commit((prev) => {
+        const res = confirmApplicationEventInWorkspace(prev, {
+          eventId,
+          targetJobId,
+          targetStage,
+        });
+        outcome = { ok: res.ok, message: res.message };
+        return res.state;
+      });
+      notify(outcome.message);
+      return outcome;
+    },
+    [commit, notify]
+  );
+
+  const ignoreApplicationEvent = useCallback(
+    (eventId: string) => {
+      commit((prev) => ignoreApplicationEventInWorkspace(prev, eventId));
+      notify("Application event ignored.");
+    },
+    [commit, notify]
+  );
+
+  const undoApplicationEvent = useCallback(
+    (eventId: string): { ok: boolean; message: string } => {
+      let outcome: { ok: boolean; message: string } = {
+        ok: false,
+        message: "Could not undo event.",
+      };
+      commit((prev) => {
+        const res = undoApplicationEventInWorkspace(prev, eventId);
+        outcome = { ok: res.ok, message: res.message };
+        return res.state;
+      });
+      notify(outcome.message);
+      return outcome;
+    },
+    [commit, notify]
+  );
+
+  const createMinimalJobFromEvent = useCallback(
+    (
+      eventId: string,
+      overrides: { title: string; company: string; location?: string }
+    ): { ok: boolean; jobId?: string; error?: string } => {
+      let outcome: { ok: boolean; jobId?: string; error?: string } = {
+        ok: false,
+        error: "Could not create minimal job record.",
+      };
+      commit((prev) => {
+        const res = createMinimalJobFromEventInWorkspace(
+          prev,
+          eventId,
+          overrides,
+          localTodayIso
+        );
+        if (res.job) {
+          outcome = { ok: true, jobId: res.job.id };
+        } else {
+          outcome = { ok: false, error: res.error || "Could not create job." };
+        }
+        return res.state;
+      });
+      if (outcome.ok) {
+        notify("Created minimal unassessed job record and linked it to this inbox event.");
+      }
+      return outcome;
+    },
+    [commit, localTodayIso, notify]
+  );
+
+  const updateApplicationSettings = useCallback(
+    (patch: Partial<ApplicationInboxSettings>) => {
       commit((prev) => ({
         ...prev,
-        jobs: prev.jobs.map((job) => {
-          if (job.id !== id || job.stage === nextStage) return job;
-          return {
-            ...job,
-            stage: nextStage,
-            stageHistory: [
-              ...job.stageHistory,
-              {
-                id: `ev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-                fromStage: job.stage,
-                toStage: nextStage,
-                at: new Date().toISOString(),
-                note: note?.trim() || undefined,
-              },
-            ],
-          };
-        }),
+        applicationSettings: {
+          ...(prev.applicationSettings ?? DEFAULT_APPLICATION_SETTINGS),
+          ...patch,
+        },
       }));
-      notify(`Moved to ${stageLabel(nextStage)}.`);
+    },
+    [commit]
+  );
+
+  const applyAiSuggestionToEvent = useCallback(
+    (eventId: string, suggestion: AiApplicationEventOutput) => {
+      const stageByKind: Partial<Record<AiApplicationEventOutput["event"], ApplicationStage>> = {
+        SUBMITTED: "applied",
+        SCREENING_INVITATION: "screening",
+        INTERVIEW_INVITATION: "interview",
+        REJECTED: "rejected",
+        OFFER: "offer",
+      };
+      commit((prev) => ({
+        ...prev,
+        applicationEvents: (prev.applicationEvents ?? []).map((ev) =>
+          ev.id === eventId
+            ? {
+                ...ev,
+                kind: suggestion.event,
+                proposedStage: stageByKind[suggestion.event] ?? null,
+                method: "deepseek",
+                reasonCode: "AI_CLASSIFIED",
+                reasonDetail: `DeepSeek suggestion (${Math.round(suggestion.confidence * 100)}% confidence, ${suggestion.reasonCode}). Manual confirmation required.`,
+                confidence: suggestion.confidence,
+                sourceTimestamp: suggestion.eventAt ?? ev.sourceTimestamp,
+                disposition: "pending",
+              }
+            : ev
+        ),
+      }));
+      notify("DeepSeek suggestion loaded for manual review. No stage was changed automatically.");
     },
     [commit, notify]
   );
@@ -1073,6 +1333,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       state,
       isLoading,
       authSession,
+      aiServerStatus,
       activeOwnerKey,
       pendingAccountLink,
       exportGuestBackup,
@@ -1090,6 +1351,15 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       clearGmailTokenMemory,
       registerGmailScanController,
       commitGmailCandidates,
+      ephemeralExcerpts,
+      ingestApplicationEvents,
+      confirmApplicationEvent,
+      ignoreApplicationEvent,
+      undoApplicationEvent,
+      createMinimalJobFromEvent,
+      updateApplicationSettings,
+      applyAiSuggestionToEvent,
+      refreshAiServerStatus,
       storageError,
       corruptedRaw,
       dismissStorageError: () => setStorageError(null),
@@ -1135,6 +1405,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       state,
       isLoading,
       authSession,
+      aiServerStatus,
       activeOwnerKey,
       pendingAccountLink,
       exportGuestBackup,
@@ -1152,6 +1423,15 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       clearGmailTokenMemory,
       registerGmailScanController,
       commitGmailCandidates,
+      ephemeralExcerpts,
+      ingestApplicationEvents,
+      confirmApplicationEvent,
+      ignoreApplicationEvent,
+      undoApplicationEvent,
+      createMinimalJobFromEvent,
+      updateApplicationSettings,
+      applyAiSuggestionToEvent,
+      refreshAiServerStatus,
       storageError,
       corruptedRaw,
       exportCorruptedRaw,

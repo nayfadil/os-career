@@ -473,12 +473,22 @@ export function JobDetailModal() {
               {[...job.stageHistory].reverse().map((entry) => (
                 <li key={entry.id} className="history-item">
                   <span>
-                    {entry.fromStage
-                      ? `${stageLabel(entry.fromStage)} to ${stageLabel(entry.toStage)}`
-                      : `Added as ${stageLabel(entry.toStage)}`}
-                    {entry.note ? `: ${entry.note}` : ""}
+                    {entry.activityOnly
+                      ? entry.note || "Activity recorded (no stage change)"
+                      : entry.fromStage
+                      ? `${stageLabel(entry.fromStage)} to ${stageLabel(entry.toStage)}${
+                          entry.note ? `: ${entry.note}` : ""
+                        }`
+                      : `Added as ${stageLabel(entry.toStage)}${
+                          entry.note ? `: ${entry.note}` : ""
+                        }`}
+                    {entry.method ? ` [${entry.method}]` : ""}
                   </span>
-                  <span className="small muted">{entry.at.slice(0, 10)}</span>
+                  <span className="small muted">
+                    {entry.sourceTimestamp
+                      ? `Email ${entry.sourceTimestamp.slice(0, 10)} · Logged ${entry.at.slice(0, 10)}`
+                      : entry.at.slice(0, 10)}
+                  </span>
                 </li>
               ))}
             </ol>
