@@ -40,13 +40,19 @@ export default function OpportunitiesPage() {
   const [cohortFilter, setCohortFilter] = useState<"all" | "frozen" | "unrated">("all");
   const [sortBy, setSortBy] = useState<"rank" | "date">("rank");
 
-  // Support deep link from Overview ("/opportunities?cohort=unrated") without hiding frozen items
+  const [userPickedView, setUserPickedView] = useState(false);
+
+  // Support deep link from Overview ("/opportunities?cohort=unrated") or Sources ("/opportunities?view=all")
   useEffect(() => {
     if (typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
     if (params.get("cohort") === "unrated") {
       setView("all");
+      setUserPickedView(true);
       setCohortFilter("unrated");
+    } else if (params.get("view") === "all") {
+      setView("all");
+      setUserPickedView(true);
     }
   }, []);
 
@@ -54,6 +60,14 @@ export default function OpportunitiesPage() {
     () => selectRecommendations(state.jobs, state.profile),
     [state.jobs, state.profile]
   );
+
+  // If no jobs qualify for Recommended yet (e.g. newly scanned unassessed Gmail jobs),
+  // show All jobs automatically until the user explicitly switches tabs.
+  useEffect(() => {
+    if (!userPickedView && view === "recommended" && selection.recommended.length === 0 && selection.allEvaluated.length > 0) {
+      setView("all");
+    }
+  }, [userPickedView, view, selection.recommended.length, selection.allEvaluated.length]);
 
   const frozenIds = useMemo(
     () => new Set(state.trial.frozenTopTen.map((item) => item.jobId)),
@@ -204,6 +218,7 @@ export default function OpportunitiesPage() {
             aria-selected={view === "recommended"}
             className={`view-tab ${view === "recommended" ? "view-tab-active" : ""}`}
             onClick={() => {
+              setUserPickedView(true);
               setView("recommended");
               if (cohortFilter !== "all") setCohortFilter("all");
             }}
@@ -216,7 +231,10 @@ export default function OpportunitiesPage() {
             id="tab-all-jobs"
             aria-selected={view === "all"}
             className={`view-tab ${view === "all" ? "view-tab-active" : ""}`}
-            onClick={() => setView("all")}
+            onClick={() => {
+              setUserPickedView(true);
+              setView("all");
+            }}
           >
             All jobs ({selection.allEvaluated.length})
           </button>

@@ -783,7 +783,7 @@ h3 {
 }
 
 /* Forms & Inputs (>= 44px touch targets + >= 3:1 border contrast) */
-input,
+input:not([type="checkbox"]):not([type="radio"]),
 select,
 textarea {
   min-height: 44px;
@@ -794,6 +794,18 @@ textarea {
   color: var(--ink);
   width: 100%;
   min-width: 0;
+}
+
+input[type="checkbox"],
+input[type="radio"] {
+  width: 18px;
+  height: 18px;
+  min-height: 18px;
+  margin: 0;
+  padding: 0;
+  flex: 0 0 auto;
+  accent-color: var(--accent);
+  cursor: pointer;
 }
 
 textarea {

@@ -74,6 +74,7 @@ export function GmailIntegrationPanel() {
   const [manualConfirmedInput, setManualConfirmedInput] = useState("0");
   const [lastGmailImport, setLastGmailImport] = useState<ImportSummary | null>(null);
   const [authUrlNotice, setAuthUrlNotice] = useState<string | null>(null);
+  const [includeAlreadyScanned, setIncludeAlreadyScanned] = useState(false);
 
   // Independent Application Updates sync state (v0.7)
   const [appSyncing, setAppSyncing] = useState(false);
@@ -294,7 +295,9 @@ export function GmailIntegrationPanel() {
           recruiterSender: recruiterSender.trim(),
           maxMessages,
         },
-        alreadyScannedDigests: state.trial.scannedMessageIds ?? [],
+        alreadyScannedDigests: includeAlreadyScanned
+          ? []
+          : (state.trial.scannedMessageIds ?? []),
         signal: controller.signal,
         onProgress: (text) => setScanProgressText(text),
       });
@@ -612,7 +615,7 @@ export function GmailIntegrationPanel() {
                     ))}
                   </div>
 
-                  <div className="badge-row">
+                  <div className="badge-row" style={{ alignItems: "center", flexWrap: "wrap", gap: 12 }}>
                     <button
                       type="button"
                       className="btn btn-primary"
@@ -630,6 +633,18 @@ export function GmailIntegrationPanel() {
                         Cancel scan
                       </button>
                     )}
+                    <label className="checkbox-row">
+                      <input
+                        type="checkbox"
+                        checked={includeAlreadyScanned}
+                        onChange={(e) => setIncludeAlreadyScanned(e.target.checked)}
+                        disabled={scanning}
+                      />
+                      <span className="small">Include already-scanned emails (re-scan)</span>
+                    </label>
+                    <Link href="/opportunities?view=all" className="btn btn-secondary">
+                      View all jobs ({state.jobs.filter((j) => !j.mock).length})
+                    </Link>
                   </div>
 
                   {scanProgressText && (
@@ -646,7 +661,8 @@ export function GmailIntegrationPanel() {
 
                   {lastGmailImport && (
                     <p className="small" style={{ color: "var(--good)", marginTop: 8 }} role="status">
-                      Imported from Gmail scan: {lastGmailImport.added} added, {lastGmailImport.updated} updated, {lastGmailImport.unchanged} unchanged.
+                      Imported from Gmail scan: {lastGmailImport.added} added, {lastGmailImport.updated} updated, {lastGmailImport.unchanged} unchanged.{" "}
+                      <Link href="/opportunities?view=all">Open in Opportunity Radar &rarr;</Link>
                     </p>
                   )}
 
