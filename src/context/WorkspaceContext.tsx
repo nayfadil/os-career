@@ -253,6 +253,64 @@ function downloadJsonFile(content: string, filename: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+const GMAIL_SESSION_KEY_PREFIX = "os-career-gmail-tab-token::";
+
+interface StoredTabGmailToken {
+  accessToken: string;
+  verifiedEmail: string;
+  expiresAtMs: number;
+}
+
+function saveTabGmailToken(ownerKey: string, data: StoredTabGmailToken) {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.setItem(`${GMAIL_SESSION_KEY_PREFIX}${ownerKey}`, JSON.stringify(data));
+  } catch {
+    // Ignore sessionStorage restriction
+  }
+}
+
+function loadTabGmailToken(ownerKey: string, expectedEmail: string): StoredTabGmailToken | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.sessionStorage.getItem(`${GMAIL_SESSION_KEY_PREFIX}${ownerKey}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredTabGmailToken>;
+    if (
+      typeof parsed.accessToken !== "string" ||
+      typeof parsed.verifiedEmail !== "string" ||
+      typeof parsed.expiresAtMs !== "number"
+    ) {
+      return null;
+    }
+    if (
+      parsed.verifiedEmail.trim().toLowerCase() !== expectedEmail.trim().toLowerCase() ||
+      Date.now() >= parsed.expiresAtMs - 60_000
+    ) {
+      window.sessionStorage.removeItem(`${GMAIL_SESSION_KEY_PREFIX}${ownerKey}`);
+      return null;
+    }
+    return {
+      accessToken: parsed.accessToken,
+      verifiedEmail: parsed.verifiedEmail,
+      expiresAtMs: parsed.expiresAtMs,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function clearTabGmailToken(ownerKey: string | null) {
+  if (typeof window === "undefined") return;
+  try {
+    if (ownerKey) {
+      window.sessionStorage.removeItem(`${GMAIL_SESSION_KEY_PREFIX}${ownerKey}`);
+    }
+  } catch {
+    // Ignore
+  }
+}
+
 export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<WorkspaceState>(() => structuredClone(INITIAL_WORKSPACE));
   const [isLoading, setIsLoading] = useState(true);
@@ -325,6 +383,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       gmailScanAbortRef.current.abort();
       gmailScanAbortRef.current = null;
     }
+    clearTabGmailToken(activeOwnerKeyRef.current);
     setGmailAccessToken(null);
     setGmailVerifiedEmail(null);
     setEphemeralExcerpts({});
@@ -357,6 +416,15 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         nextSession.authenticated && nextSession.user ? nextSession.user.ownerKey : null;
       activeOwnerKeyRef.current = ownerKey;
       setActiveOwnerKey(ownerKey);
+
+      // Restore unexpired short-lived Gmail token for this tab across page refreshes
+      if (ownerKey && nextSession.user?.email) {
+        const cachedGmail = loadTabGmailToken(ownerKey, nextSession.user.email);
+        if (cachedGmail) {
+          setGmailAccessToken(cachedGmail.accessToken);
+          setGmailVerifiedEmail(cachedGmail.verifiedEmail);
+        }
+      }
 
       // 1. Try SQLite server store first so user & agent browsers share one source of truth
       let sqliteLoaded: { exists: boolean; workspace: WorkspaceState | null; updatedAt: string | null } | null = null;
@@ -587,6 +655,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     }
 
     const tokenToRevoke = gmailAccessToken;
+    clearTabGmailToken(activeOwnerKeyRef.current);
     setGmailAccessToken(null);
     setGmailVerifiedEmail(null);
     setGmailAuthError(null);
@@ -657,6 +726,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       } catch (verifyErr) {
         await revokeGmailAccessToken(tokenResult.accessToken).catch(() => undefined);
         if (sessionGenRef.current === genAtStart) {
+          clearTabGmailToken(authSession.user.ownerKey);
           setGmailAccessToken(null);
           setGmailVerifiedEmail(null);
           setGmailAuthError(
@@ -671,6 +741,11 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         return false;
       }
 
+      saveTabGmailToken(authSession.user.ownerKey, {
+        accessToken: tokenResult.accessToken,
+        verifiedEmail: verified.mailboxEmail,
+        expiresAtMs: tokenResult.expiresAtMs,
+      });
       setGmailAccessToken(tokenResult.accessToken);
       setGmailVerifiedEmail(verified.mailboxEmail);
       notify(`Connected read-only Gmail access for ${verified.mailboxEmail}.`);
@@ -696,6 +771,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     }
 
     const tokenToRevoke = gmailAccessToken;
+    clearTabGmailToken(activeOwnerKeyRef.current);
     setGmailAccessToken(null);
     setGmailVerifiedEmail(null);
     setGmailAuthError(null);

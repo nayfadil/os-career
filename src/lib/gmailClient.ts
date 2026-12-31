@@ -732,6 +732,8 @@ export async function requestGmailReadonlyToken(
       },
     });
 
-    tokenClient.requestAccessToken({ prompt: "consent" });
+    // Use empty prompt so returning users who already authorized gmail.readonly
+    // do not have to re-approve the full consent screen every time.
+    tokenClient.requestAccessToken({ prompt: "" });
   });
 }
