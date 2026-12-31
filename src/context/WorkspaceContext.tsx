@@ -279,6 +279,30 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const activeOwnerKeyRef = useRef<string | null>(null);
   const sessionGenRef = useRef(0);
   const gmailScanAbortRef = useRef<AbortController | null>(null);
+  const sqliteWriteQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const lastSyncedUpdatedAtRef = useRef<string | null>(null);
+
+  const syncToSqlite = useCallback((nextState: WorkspaceState) => {
+    sqliteWriteQueueRef.current = sqliteWriteQueueRef.current
+      .then(async () => {
+        try {
+          const res = await fetch("/api/workspace", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ workspace: nextState }),
+          });
+          if (res.ok) {
+            const data = (await res.json()) as { ok?: boolean; updatedAt?: string };
+            if (data.updatedAt) {
+              lastSyncedUpdatedAtRef.current = data.updatedAt;
+            }
+          }
+        } catch {
+          // Local storage cache remains intact if server is temporarily unreachable
+        }
+      })
+      .catch(() => undefined);
+  }, []);
 
   const refreshAiServerStatus = useCallback(async () => {
     try {
@@ -309,7 +333,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  // Load auth session and matching owner-scoped workspace on mount
+  // Load auth session and matching owner-scoped workspace from SQLite (with localStorage migration fallback)
   useEffect(() => {
     let cancelled = false;
 
@@ -329,11 +353,44 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       setAuthSession(nextSession);
       void refreshAiServerStatus();
 
-      if (nextSession.authenticated && nextSession.user) {
-        const ownerKey = nextSession.user.ownerKey;
-        activeOwnerKeyRef.current = ownerKey;
-        setActiveOwnerKey(ownerKey);
+      const ownerKey =
+        nextSession.authenticated && nextSession.user ? nextSession.user.ownerKey : null;
+      activeOwnerKeyRef.current = ownerKey;
+      setActiveOwnerKey(ownerKey);
 
+      // 1. Try SQLite server store first so user & agent browsers share one source of truth
+      let sqliteLoaded: { exists: boolean; workspace: WorkspaceState | null; updatedAt: string | null } | null = null;
+      try {
+        const wsRes = await fetch("/api/workspace", { cache: "no-store" });
+        if (wsRes.ok) {
+          const wsJson = (await wsRes.json()) as {
+            ok?: boolean;
+            exists?: boolean;
+            workspace?: WorkspaceState | null;
+            updatedAt?: string | null;
+          };
+          if (wsJson.ok) {
+            sqliteLoaded = {
+              exists: Boolean(wsJson.exists),
+              workspace: wsJson.workspace ?? null,
+              updatedAt: wsJson.updatedAt ?? null,
+            };
+          }
+        }
+      } catch {
+        // Fall back to browser localStorage if server route is unavailable
+      }
+
+      if (cancelled) return;
+
+      if (sqliteLoaded?.exists && sqliteLoaded.workspace) {
+        lastSyncedUpdatedAtRef.current = sqliteLoaded.updatedAt;
+        setState(sqliteLoaded.workspace);
+        saveWorkspace(sqliteLoaded.workspace, undefined, ownerKey);
+        setStorageError(null);
+        setCorruptedRaw(null);
+        setPendingAccountLink(null);
+      } else if (ownerKey && nextSession.user) {
         const accountExists = hasStoredWorkspaceForOwner(ownerKey);
         const guestExists = hasStoredWorkspaceForOwner(null);
 
@@ -353,15 +410,19 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
           setStorageError(loaded.error);
           setCorruptedRaw(loaded.corruptedRaw);
           setPendingAccountLink(null);
+          if (loaded.exists && !loaded.error) {
+            syncToSqlite(loaded.state);
+          }
         }
       } else {
-        activeOwnerKeyRef.current = null;
-        setActiveOwnerKey(null);
         setPendingAccountLink(null);
         const loaded = loadWorkspace(undefined, null);
         setState(loaded.state);
         setStorageError(loaded.error);
         setCorruptedRaw(loaded.corruptedRaw);
+        if (loaded.exists && !loaded.error) {
+          syncToSqlite(loaded.state);
+        }
       }
 
       setIsLoading(false);
@@ -372,7 +433,54 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [refreshAiServerStatus]);
+  }, [refreshAiServerStatus, syncToSqlite]);
+
+  // Live refresh from SQLite when tab regains focus/visibility (so agent browser edits appear immediately)
+  useEffect(() => {
+    const syncFromServerIfNewer = async () => {
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+      try {
+        const res = await fetch("/api/workspace", { cache: "no-store" });
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          ok?: boolean;
+          exists?: boolean;
+          updatedAt?: string | null;
+          workspace?: WorkspaceState | null;
+        };
+        if (
+          data.ok &&
+          data.exists &&
+          data.workspace &&
+          data.updatedAt &&
+          data.updatedAt !== lastSyncedUpdatedAtRef.current
+        ) {
+          lastSyncedUpdatedAtRef.current = data.updatedAt;
+          setState(data.workspace);
+          saveWorkspace(data.workspace, undefined, activeOwnerKeyRef.current);
+          setStorageError(null);
+        }
+      } catch {
+        // Ignore transient network errors on focus sync
+      }
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void syncFromServerIfNewer();
+      }
+    };
+    const onFocus = () => {
+      void syncFromServerIfNewer();
+    };
+
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
 
   // Cross-tab storage guard for the currently active owner only
   useEffect(() => {
@@ -404,23 +512,31 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     [state.profile.timeZone]
   );
 
-  const commit = useCallback((updater: (prev: WorkspaceState) => WorkspaceState): boolean => {
-    let writeOk = true;
-    const owner = activeOwnerKeyRef.current;
-    setState((prev) => {
-      const next = updater(prev);
-      const err = saveWorkspace(next, undefined, owner);
-      if (err) {
-        setStorageError(err);
-        writeOk = false;
-        return prev;
+  const commit = useCallback(
+    (updater: (prev: WorkspaceState) => WorkspaceState): boolean => {
+      let writeOk = true;
+      const owner = activeOwnerKeyRef.current;
+      let nextToSync: WorkspaceState | null = null;
+      setState((prev) => {
+        const next = updater(prev);
+        const err = saveWorkspace(next, undefined, owner);
+        if (err) {
+          setStorageError(err);
+          writeOk = false;
+          return prev;
+        }
+        setStorageError(null);
+        setCorruptedRaw(null);
+        nextToSync = next;
+        return next;
+      });
+      if (nextToSync) {
+        syncToSqlite(nextToSync);
       }
-      setStorageError(null);
-      setCorruptedRaw(null);
-      return next;
-    });
-    return writeOk;
-  }, []);
+      return writeOk;
+    },
+    [syncToSqlite]
+  );
 
   const exportGuestBackup = useCallback(() => {
     const guest = loadWorkspace(undefined, null);
@@ -438,11 +554,12 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       return { ok: false, error: result.error || "Could not link guest workspace." };
     }
     setState(result.state);
+    syncToSqlite(result.state);
     setPendingAccountLink(null);
     setStorageError(null);
     notify("Existing local workspace copied to your Google account workspace.");
     return { ok: true };
-  }, [notify, pendingAccountLink]);
+  }, [notify, pendingAccountLink, syncToSqlite]);
 
   const startEmptyAccountWorkspace = useCallback(() => {
     const pending = pendingAccountLink;
@@ -454,10 +571,11 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       return;
     }
     setState(empty);
+    syncToSqlite(empty);
     setPendingAccountLink(null);
     setStorageError(null);
     notify("Started an empty workspace for this Google account. Your guest workspace remains untouched.");
-  }, [notify, pendingAccountLink]);
+  }, [notify, pendingAccountLink, syncToSqlite]);
 
   const signOutGoogle = useCallback(async () => {
     // Abort any running Gmail scan and advance session generation immediately
@@ -1223,6 +1341,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const clearWorkspace = useCallback(() => {
     const res = clearPersistedWorkspace(undefined, activeOwnerKeyRef.current);
     setState(res.state);
+    syncToSqlite(res.state);
     setSelectedJobId(null);
     setCorruptedRaw(null);
     if (res.error) {
@@ -1235,7 +1354,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
           : "Workspace cleared. Legacy demo keys removed."
       );
     }
-  }, [notify]);
+  }, [notify, syncToSqlite]);
 
   const resetDemoWorkspace = useCallback(() => {
     commit(() => structuredClone(INITIAL_WORKSPACE));
