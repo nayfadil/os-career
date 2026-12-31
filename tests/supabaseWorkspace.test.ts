@@ -18,7 +18,7 @@ import { resolveStorageBackend } from "../src/lib/server/workspaceStore.ts";
 
 const MOCK_SUPA_ENV = {
   SUPABASE_URL: "https://exampleproj.supabase.co",
-  SUPABASE_SERVICE_ROLE_KEY: "service-role-test-key-not-real",
+  SUPABASE_SECRET_KEY: "sb_secret_test_key_not_real_123456",
 };
 
 test("supabase migration file exists with strict service_role-only RLS", () => {
@@ -33,20 +33,36 @@ test("supabase migration file exists with strict service_role-only RLS", () => {
   assert.ok(sql.includes("REVOKE ALL ON TABLE public.os_career_workspaces FROM anon, authenticated"));
 });
 
-test("resolveStorageBackend selects supabase when configured, blocks sqlite on Vercel, and falls back to sqlite locally", () => {
+test("resolveStorageBackend selects supabase when configured, rejects publishable key, blocks sqlite on Vercel, and falls back to sqlite locally", () => {
   assert.equal(resolveStorageBackend({}).backend, "sqlite");
   assert.equal(resolveStorageBackend(MOCK_SUPA_ENV).backend, "supabase");
   assert.equal(resolveStorageBackend({ ...MOCK_SUPA_ENV, VERCEL: "1" }).backend, "supabase");
 
+  // Publishable key (sb_publishable_...) must be rejected on server
+  const pubKeyRes = resolveStorageBackend({
+    SUPABASE_URL: "https://exampleproj.supabase.co",
+    SUPABASE_SECRET_KEY: "sb_publishable_not_allowed_on_server",
+  });
+  assert.equal(pubKeyRes.backend, null);
+  assert.ok(pubKeyRes.error?.includes("publishable"));
+
+  // Legacy SUPABASE_SERVICE_ROLE_KEY still works as migration fallback
+  const legacyCfg = getSupabaseServerConfig({
+    SUPABASE_URL: "https://exampleproj.supabase.co",
+    SUPABASE_SERVICE_ROLE_KEY: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.legacy.sig",
+  });
+  assert.equal(legacyCfg.configured, true);
+  assert.equal(legacyCfg.keyKind, "legacy_jwt");
+
   const vercelNoSupa = resolveStorageBackend({ VERCEL: "1" });
   assert.equal(vercelNoSupa.backend, null);
-  assert.ok(vercelNoSupa.error?.includes("SUPABASE_URL"));
+  assert.ok(vercelNoSupa.error?.includes("SUPABASE_SECRET_KEY"));
 
   const forcedMissing = resolveStorageBackend({ STORAGE_BACKEND: "supabase" });
   assert.equal(forcedMissing.backend, null);
 });
 
-test("supabaseStore: GET, UPSERT, and DELETE use PostgREST headers and normalize workspace state", async () => {
+test("supabaseStore: sb_secret_ sends ONLY apikey header (never Authorization Bearer) and normalizes workspace state", async () => {
   const rows = new Map<string, { owner_key: string; schema_version: number; payload: unknown; updated_at: string }>();
 
   const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -54,8 +70,9 @@ test("supabaseStore: GET, UPSERT, and DELETE use PostgREST headers and normalize
     const table = url.pathname.split("/").pop() ?? "";
     const method = (init?.method ?? "GET").toUpperCase();
     const headers = init?.headers as Record<string, string>;
-    assert.equal(headers.apikey, MOCK_SUPA_ENV.SUPABASE_SERVICE_ROLE_KEY);
-    assert.equal(headers.Authorization, `Bearer ${MOCK_SUPA_ENV.SUPABASE_SERVICE_ROLE_KEY}`);
+    assert.equal(headers.apikey, MOCK_SUPA_ENV.SUPABASE_SECRET_KEY);
+    // Per Supabase API Keys spec, sb_secret_ keys are NOT JWTs and must NOT be sent on Authorization: Bearer
+    assert.equal(headers.Authorization, undefined);
 
     if (table !== "os_career_workspaces") {
       if (method === "DELETE") return new Response(null, { status: 204 });
@@ -89,6 +106,7 @@ test("supabaseStore: GET, UPSERT, and DELETE use PostgREST headers and normalize
 
   const cfg = getSupabaseServerConfig(MOCK_SUPA_ENV);
   assert.equal(cfg.configured, true);
+  assert.equal(cfg.keyKind, "secret");
 
   const emptyGet = await getSupabaseWorkspace("guest", cfg, mockFetch);
   assert.equal(emptyGet.exists, false);

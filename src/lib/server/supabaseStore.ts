@@ -10,28 +10,61 @@ export const SUPABASE_TIME_LOGS_TABLE = "os_career_review_time_logs";
 export const SUPABASE_TRIAL_BATCHES_TABLE = "os_career_trial_batches";
 export const SUPABASE_GUEST_OWNER_KEY = "guest";
 
+export type SupabaseKeyKind = "secret" | "legacy_jwt" | "none";
+
 export interface SupabaseServerConfig {
   url: string;
-  serviceRoleKey: string;
+  secretKey: string;
+  keyKind: SupabaseKeyKind;
   configured: boolean;
+  configError: string | null;
 }
 
+/**
+ * Reads server-only Supabase configuration following the Supabase API Keys spec:
+ * - Primary: SUPABASE_SECRET_KEY (format: sb_secret_...)
+ * - Legacy migration fallback: SUPABASE_SERVICE_ROLE_KEY (JWT)
+ * Rejects publishable keys (sb_publishable_...) on the server.
+ */
 export function getSupabaseServerConfig(
   env: Record<string, string | undefined> = process.env
 ): SupabaseServerConfig {
   const url = (env.SUPABASE_URL ?? "").trim().replace(/\/+$/, "");
-  const serviceRoleKey = (env.SUPABASE_SERVICE_ROLE_KEY ?? "").trim();
+  const primarySecret = (env.SUPABASE_SECRET_KEY ?? "").trim();
+  const legacyServiceRole = (env.SUPABASE_SERVICE_ROLE_KEY ?? "").trim();
+  const rawKey = primarySecret || legacyServiceRole;
 
   const hasValidUrl = /^https:\/\/[^\s]+$/i.test(url) && !url.includes("your-project");
+
+  if (rawKey.startsWith("sb_publishable_")) {
+    return {
+      url,
+      secretKey: "",
+      keyKind: "none",
+      configured: false,
+      configError:
+        "A publishable key (sb_publishable_...) cannot be used as the server secret key. Set SUPABASE_SECRET_KEY to a secret key (sb_secret_...) from Supabase Settings -> API Keys.",
+    };
+  }
+
   const hasValidKey =
-    Boolean(serviceRoleKey) &&
-    !serviceRoleKey.startsWith("your-") &&
-    !serviceRoleKey.startsWith("replace-");
+    Boolean(rawKey) &&
+    !rawKey.startsWith("your-") &&
+    !rawKey.startsWith("replace-") &&
+    rawKey !== "sb_secret_...";
+
+  const keyKind: SupabaseKeyKind = !hasValidKey
+    ? "none"
+    : rawKey.startsWith("sb_secret_")
+    ? "secret"
+    : "legacy_jwt";
 
   return {
     url,
-    serviceRoleKey,
+    secretKey: hasValidKey ? rawKey : "",
+    keyKind,
     configured: hasValidUrl && hasValidKey,
+    configError: null,
   };
 }
 
@@ -40,13 +73,22 @@ function normalizeOwnerKey(ownerKey: string | null | undefined): string {
   return trimmed || SUPABASE_GUEST_OWNER_KEY;
 }
 
+/**
+ * Builds PostgREST headers per Supabase API Keys specification:
+ * - Secret keys (sb_secret_...) are NOT JWTs and MUST be sent on the `apikey` header only
+ *   (NOT on `Authorization: Bearer`).
+ * - Legacy JWT service_role keys include both `apikey` and `Authorization: Bearer`.
+ */
 function buildHeaders(config: SupabaseServerConfig, extra: Record<string, string> = {}): HeadersInit {
-  return {
-    apikey: config.serviceRoleKey,
-    Authorization: `Bearer ${config.serviceRoleKey}`,
+  const headers: Record<string, string> = {
+    apikey: config.secretKey,
     Accept: "application/json",
     ...extra,
   };
+  if (config.keyKind === "legacy_jwt") {
+    headers.Authorization = `Bearer ${config.secretKey}`;
+  }
+  return headers;
 }
 
 export interface SupabaseWorkspaceRecord {
@@ -274,7 +316,10 @@ export async function getSupabaseWorkspace(
   fetchImpl: typeof fetch = fetch
 ): Promise<SupabaseWorkspaceRecord> {
   if (!config.configured) {
-    throw new Error("Supabase server configuration (SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY) is missing.");
+    throw new Error(
+      config.configError ||
+        "Supabase server configuration (SUPABASE_URL, SUPABASE_SECRET_KEY) is missing."
+    );
   }
 
   const key = normalizeOwnerKey(ownerKey);
@@ -325,7 +370,10 @@ export async function saveSupabaseWorkspace(
   nowIso: string = new Date().toISOString()
 ): Promise<{ ownerKey: string; state: WorkspaceState; updatedAt: string }> {
   if (!config.configured) {
-    throw new Error("Supabase server configuration (SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY) is missing.");
+    throw new Error(
+      config.configError ||
+        "Supabase server configuration (SUPABASE_URL, SUPABASE_SECRET_KEY) is missing."
+    );
   }
 
   const key = normalizeOwnerKey(ownerKey);
@@ -376,7 +424,10 @@ export async function deleteSupabaseWorkspace(
   fetchImpl: typeof fetch = fetch
 ): Promise<void> {
   if (!config.configured) {
-    throw new Error("Supabase server configuration (SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY) is missing.");
+    throw new Error(
+      config.configError ||
+        "Supabase server configuration (SUPABASE_URL, SUPABASE_SECRET_KEY) is missing."
+    );
   }
 
   const key = normalizeOwnerKey(ownerKey);
