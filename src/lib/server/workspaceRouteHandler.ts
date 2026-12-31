@@ -7,13 +7,13 @@ import type { SealedSessionData } from "../authSession.ts";
 import { createEmptyWorkspace } from "../seedData.ts";
 import type { WorkspaceState } from "../../types/career.ts";
 import {
-  GUEST_OWNER_KEY,
-  getSqliteWorkspace,
-  resolveSqliteDbPath,
-  saveSqliteWorkspace,
-} from "./sqliteStore.ts";
+  getStoredWorkspace,
+  resolveStorageBackend,
+  saveStoredWorkspace,
+} from "./workspaceStore.ts";
 
 const MAX_WORKSPACE_BYTES = 5 * 1024 * 1024; // 5 MB safety cap
+const GUEST_OWNER_KEY = "guest";
 
 function parseCookieHeader(cookieHeader: string | null, name: string): string {
   if (!cookieHeader) return "";
@@ -40,6 +40,7 @@ function jsonNoStore(body: unknown, status = 200): Response {
 export interface WorkspaceRouteDeps {
   env?: Record<string, string | undefined>;
   dbPath?: string;
+  fetchImpl?: typeof fetch;
   nowSec?: number;
 }
 
@@ -70,13 +71,22 @@ export async function handleWorkspaceGet(
   deps: WorkspaceRouteDeps = {}
 ): Promise<Response> {
   const env = deps.env ?? process.env;
-  const dbPath = deps.dbPath ?? resolveSqliteDbPath(env);
+  const backendCheck = resolveStorageBackend(env);
+  if (!backendCheck.backend) {
+    return jsonNoStore({ ok: false, error: backendCheck.error }, 503);
+  }
+
   const ownerKey = resolveRequestOwnerKey(request, env, deps.nowSec);
 
   try {
-    const record = getSqliteWorkspace(ownerKey, dbPath);
+    const record = await getStoredWorkspace(ownerKey, {
+      env,
+      dbPath: deps.dbPath,
+      fetchImpl: deps.fetchImpl,
+    });
     return jsonNoStore({
       ok: true,
+      backend: record.backend,
       exists: record.exists,
       ownerKey: record.ownerKey,
       updatedAt: record.updatedAt,
@@ -86,7 +96,7 @@ export async function handleWorkspaceGet(
     return jsonNoStore(
       {
         ok: false,
-        error: `Failed to read workspace from SQLite (${err instanceof Error ? err.message : "unknown error"}).`,
+        error: `Failed to read workspace (${err instanceof Error ? err.message : "unknown error"}).`,
       },
       500
     );
@@ -98,7 +108,11 @@ export async function handleWorkspacePut(
   deps: WorkspaceRouteDeps = {}
 ): Promise<Response> {
   const env = deps.env ?? process.env;
-  const dbPath = deps.dbPath ?? resolveSqliteDbPath(env);
+  const backendCheck = resolveStorageBackend(env);
+  if (!backendCheck.backend) {
+    return jsonNoStore({ ok: false, error: backendCheck.error }, 503);
+  }
+
   const ownerKey = resolveRequestOwnerKey(request, env, deps.nowSec);
 
   let rawText: string;
@@ -128,9 +142,14 @@ export async function handleWorkspacePut(
   }
 
   try {
-    const saved = saveSqliteWorkspace(ownerKey, ws, dbPath);
+    const saved = await saveStoredWorkspace(ownerKey, ws, {
+      env,
+      dbPath: deps.dbPath,
+      fetchImpl: deps.fetchImpl,
+    });
     return jsonNoStore({
       ok: true,
+      backend: saved.backend,
       ownerKey: saved.ownerKey,
       updatedAt: saved.updatedAt,
     });
@@ -138,7 +157,7 @@ export async function handleWorkspacePut(
     return jsonNoStore(
       {
         ok: false,
-        error: `Failed to save workspace to SQLite (${err instanceof Error ? err.message : "unknown error"}).`,
+        error: `Failed to save workspace (${err instanceof Error ? err.message : "unknown error"}).`,
       },
       500
     );
@@ -150,14 +169,23 @@ export async function handleWorkspaceDelete(
   deps: WorkspaceRouteDeps = {}
 ): Promise<Response> {
   const env = deps.env ?? process.env;
-  const dbPath = deps.dbPath ?? resolveSqliteDbPath(env);
+  const backendCheck = resolveStorageBackend(env);
+  if (!backendCheck.backend) {
+    return jsonNoStore({ ok: false, error: backendCheck.error }, 503);
+  }
+
   const ownerKey = resolveRequestOwnerKey(request, env, deps.nowSec);
 
   try {
     const empty = createEmptyWorkspace();
-    const saved = saveSqliteWorkspace(ownerKey, empty, dbPath);
+    const saved = await saveStoredWorkspace(ownerKey, empty, {
+      env,
+      dbPath: deps.dbPath,
+      fetchImpl: deps.fetchImpl,
+    });
     return jsonNoStore({
       ok: true,
+      backend: saved.backend,
       ownerKey: saved.ownerKey,
       updatedAt: saved.updatedAt,
       workspace: saved.state,
@@ -166,7 +194,7 @@ export async function handleWorkspaceDelete(
     return jsonNoStore(
       {
         ok: false,
-        error: `Failed to clear workspace in SQLite (${err instanceof Error ? err.message : "unknown error"}).`,
+        error: `Failed to clear workspace (${err instanceof Error ? err.message : "unknown error"}).`,
       },
       500
     );
