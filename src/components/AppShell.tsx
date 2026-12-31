@@ -34,9 +34,26 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     toastMessage,
   } = useWorkspace();
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [staticAuthActive, setStaticAuthActive] = useState(false);
 
   useEffect(() => {
     setDrawerOpen(false);
+  }, [pathname]);
+
+  useEffect(() => {
+    if (pathname === "/login") return;
+    let cancelled = false;
+    fetch("/api/auth/static/status", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { enabled?: boolean; authenticated?: boolean } | null) => {
+        if (!cancelled && data) {
+          setStaticAuthActive(Boolean(data.enabled && data.authenticated));
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
   }, [pathname]);
 
   useEffect(() => {
@@ -47,6 +64,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [drawerOpen]);
+
+  if (pathname === "/login") {
+    return <>{children}</>;
+  }
+
+  const handleStaticLogout = async () => {
+    try {
+      await fetch("/api/auth/static/logout", { method: "POST" });
+    } catch {
+      // Redirect to /login even on network error
+    }
+    window.location.assign("/login");
+  };
 
   const currentNav = NAV_ITEMS.find((item) => item.href === pathname) ?? NAV_ITEMS[0];
   const overdueCount = state.jobs.filter(
@@ -114,19 +144,31 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             })}
           </nav>
 
-          <div className="sidebar-foot">
-            <div className="avatar-badge" aria-hidden="true">
-              {initials || "ME"}
+          <div className="sidebar-foot" style={{ flexWrap: "wrap", gap: 10 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0, flex: 1 }}>
+              <div className="avatar-badge" aria-hidden="true">
+                {initials || "ME"}
+              </div>
+              <div className="sidebar-foot-meta">
+                <strong className="sidebar-user">{state.profile.name || "Candidate"}</strong>
+                <span className="small muted">
+                  Rev {state.profile.revision} ·{" "}
+                  {authSession.authenticated && authSession.user
+                    ? authSession.user.email
+                    : "Local guest"}
+                </span>
+              </div>
             </div>
-            <div className="sidebar-foot-meta">
-              <strong className="sidebar-user">{state.profile.name || "Candidate"}</strong>
-              <span className="small muted">
-                Rev {state.profile.revision} ·{" "}
-                {authSession.authenticated && authSession.user
-                  ? authSession.user.email
-                  : "Local guest"}
-              </span>
-            </div>
+            {staticAuthActive && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{ width: "100%" }}
+                onClick={() => void handleStaticLogout()}
+              >
+                Sign out
+              </button>
+            )}
           </div>
         </aside>
 
