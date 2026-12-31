@@ -20,3 +20,10 @@ next-env.d.ts
 *.log
 .DS_Store
 Thumbs.db
+
+# Local SQLite database files (contains private workspace data)
+data/*.sqlite
+data/*.sqlite-wal
+data/*.sqlite-shm
+data/*.db
+
