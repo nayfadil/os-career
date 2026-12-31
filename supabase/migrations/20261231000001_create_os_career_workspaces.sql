@@ -31,7 +31,8 @@ CREATE TRIGGER trg_os_career_workspaces_updated_at
   EXECUTE FUNCTION public.set_os_career_workspaces_updated_at();
 
 -- Enable Row Level Security with no public anon/authenticated policies.
--- Access is restricted strictly to the Next.js server using SUPABASE_SERVICE_ROLE_KEY.
+-- Access is restricted strictly to the Next.js server using SUPABASE_SECRET_KEY
+-- (sb_secret_..., which resolves to the built-in Postgres service_role).
 ALTER TABLE public.os_career_workspaces ENABLE ROW LEVEL SECURITY;
 
 REVOKE ALL ON TABLE public.os_career_workspaces FROM anon, authenticated;

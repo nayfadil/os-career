@@ -1,6 +1,6 @@
 # OS Career: Supabase & Vercel Persistence Setup
 
-Vercel serverless functions use an ephemeral filesystem, so local SQLite cannot persist across deployments or function invocations. OS Career automatically uses **Supabase Postgres** whenever `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` are configured, while keeping local SQLite as a zero-config fallback for local development.
+Vercel serverless functions use an ephemeral filesystem, so local SQLite cannot persist across deployments or function invocations. OS Career automatically uses **Supabase Postgres** whenever `SUPABASE_URL` and `SUPABASE_SECRET_KEY` (`sb_secret_...`) are configured, while keeping local SQLite as a zero-config fallback for local development.
 
 ## 1. Run the Supabase Database Migrations
 
@@ -29,12 +29,15 @@ supabase db push
 
 ## 2. Configure Vercel Environment Variables
 
+In **Supabase Dashboard -> Settings -> API Keys**, copy your **Project URL** and a **Secret key** (`sb_secret_...`).
+Do **not** use a publishable key (`sb_publishable_...`) on the server, and avoid legacy `service_role` JWT keys (deprecated in early 2027). Per the Supabase API Keys spec, OS Career sends `sb_secret_...` on the `apikey` header only (not `Authorization: Bearer`).
+
 In **Vercel -> Project Settings -> Environment Variables**, add:
 
 | Variable | Value | Notes |
 | --- | --- | --- |
-| `SUPABASE_URL` | `https://<project-ref>.supabase.co` | Server-only (from Supabase Project Settings -> API) |
-| `SUPABASE_SERVICE_ROLE_KEY` | `<your-service-role-secret>` | Server-only secret. Never expose with `NEXT_PUBLIC_`. |
+| `SUPABASE_URL` | `https://<project-ref>.supabase.co` | Server-only (from Supabase Settings -> API Keys / Connect) |
+| `SUPABASE_SECRET_KEY` | `sb_secret_...` | Server-only secret key (never prefix with `NEXT_PUBLIC_`). Legacy `SUPABASE_SERVICE_ROLE_KEY` is still accepted as a migration fallback if unset. |
 | `STORAGE_BACKEND` | `supabase` | Optional; auto-selected when Supabase vars are set |
 | `STATIC_AUTH_ENABLED` | `true` | Keeps your deployed workspace behind daily `date + 1` login |
 | `STATIC_AUTH_USERNAME` | `admin` (or your chosen username) | Static login username |

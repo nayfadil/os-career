@@ -27,12 +27,16 @@ export function resolveStorageBackend(
   const supaCfg = getSupabaseServerConfig(env);
   const isVercel = env.VERCEL === "1" || Boolean(env.VERCEL_ENV);
 
+  if (supaCfg.configError) {
+    return { backend: null, error: supaCfg.configError };
+  }
+
   if (forced === "supabase") {
     if (!supaCfg.configured) {
       return {
         backend: null,
         error:
-          "STORAGE_BACKEND is set to supabase, but SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY is missing.",
+          "STORAGE_BACKEND is set to supabase, but SUPABASE_URL or SUPABASE_SECRET_KEY is missing.",
       };
     }
     return { backend: "supabase", error: null };
@@ -43,7 +47,7 @@ export function resolveStorageBackend(
       return {
         backend: null,
         error:
-          "SQLite cannot persist on Vercel serverless functions. Configure SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.",
+          "SQLite cannot persist on Vercel serverless functions. Configure SUPABASE_URL and SUPABASE_SECRET_KEY.",
       };
     }
     return { backend: "sqlite", error: null };
@@ -57,7 +61,7 @@ export function resolveStorageBackend(
     return {
       backend: null,
       error:
-        "Vercel deployment requires Supabase persistence. Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in Vercel Environment Variables and run supabase/migrations/20261231000001_create_os_career_workspaces.sql.",
+        "Vercel deployment requires Supabase persistence. Set SUPABASE_URL and SUPABASE_SECRET_KEY (sb_secret_...) in Vercel Environment Variables and run the SQL migrations in supabase/migrations/.",
     };
   }
 
