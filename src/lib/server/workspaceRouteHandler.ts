@@ -1,3 +1,4 @@
+import { getStaticAuthConfig, STATIC_SESSION_COOKIE_NAME, verifyStaticSessionToken } from "../staticAuth.ts";
 import {
   SESSION_COOKIE_NAME,
   getGoogleAuthServerConfig,
@@ -21,7 +22,7 @@ function parseCookieHeader(cookieHeader: string | null, name: string): string {
     const idx = part.indexOf("=");
     if (idx === -1) continue;
     if (part.slice(0, idx).trim() === name) {
-      return decodeURIComponent(part.slice(idx + 1).trim());
+      return part.slice(idx + 1).trim();
     }
   }
   return "";
@@ -44,26 +45,27 @@ export interface WorkspaceRouteDeps {
   nowSec?: number;
 }
 
-/**
- * Resolves the authoritative workspace ownerKey strictly from the server-side
- * encrypted Google OIDC session cookie, falling back to "guest" when signed out.
- */
-export function resolveRequestOwnerKey(
-  request: Request,
-  env: Record<string, string | undefined> = process.env,
-  nowSec: number = Math.floor(Date.now() / 1000)
-): string {
-  const authCfg = getGoogleAuthServerConfig(env);
-  if (!authCfg.enabled) return GUEST_OWNER_KEY;
+// A Google cookie (even expired) must never fall back to Admin.
+async function resolveIdentity(request: Request, env: Record<string, string | undefined>,
+  nowSec = Math.floor(Date.now() / 1000)) {
+  const cookies = request.headers.get("cookie");
+  const admin = getStaticAuthConfig(env);
+  if (admin.enabled && (admin.usingDefaultSalt || !await verifyStaticSessionToken(
+    parseCookieHeader(cookies, STATIC_SESSION_COOKIE_NAME), admin, new Date(nowSec * 1000)
+  ))) return null;
 
-  const rawCookie = parseCookieHeader(request.headers.get("cookie"), SESSION_COOKIE_NAME);
-  if (!rawCookie) return GUEST_OWNER_KEY;
+  const google = parseCookieHeader(cookies, SESSION_COOKIE_NAME);
+  const allowed = env.WORKSPACE_GOOGLE_OWNER_KEY?.trim();
+  const canonical = env.WORKSPACE_CANONICAL;
+  if (canonical && (!allowed?.match(/^[a-f0-9]{32}$/) || !["google", "guest"].includes(canonical))) return null;
+  const ownerKey = canonical === "google" ? allowed! : GUEST_OWNER_KEY;
+  if (!google) return admin.enabled ? { ownerKey, identity: "admin" } : null;
 
-  const session = unsealEncryptedPayload<SealedSessionData>(rawCookie, authCfg.sessionSecret);
-  if (!session || !session.user?.ownerKey || session.expiresAt <= nowSec) {
-    return GUEST_OWNER_KEY;
-  }
-  return session.user.ownerKey;
+  const cfg = getGoogleAuthServerConfig(env);
+  if (!cfg.enabled) return null;
+  const session = unsealEncryptedPayload<SealedSessionData>(google, cfg.sessionSecret);
+  if (!session?.user?.ownerKey || !(session.expiresAt > nowSec) || session.user.ownerKey !== allowed) return null;
+  return { ownerKey: canonical ? ownerKey : allowed, identity: allowed };
 }
 
 export async function handleWorkspaceGet(
@@ -76,8 +78,9 @@ export async function handleWorkspaceGet(
     return jsonNoStore({ ok: false, error: backendCheck.error }, 503);
   }
 
-  const ownerKey = resolveRequestOwnerKey(request, env, deps.nowSec);
-
+  const access = await resolveIdentity(request, env, deps.nowSec);
+  if (!access) return jsonNoStore({ ok: false, error: "Workspace access denied." }, 401);
+  const { ownerKey, identity } = access;
   try {
     const record = await getStoredWorkspace(ownerKey, {
       env,
@@ -89,10 +92,14 @@ export async function handleWorkspaceGet(
       backend: record.backend,
       exists: record.exists,
       ownerKey: record.ownerKey,
+      identity,
       updatedAt: record.updatedAt,
       workspace: record.state,
     });
   } catch (err) {
+    if (err instanceof Error && err.message === "Workspace conflict") {
+      return jsonNoStore({ ok: false, error: err.message }, 409);
+    }
     return jsonNoStore(
       {
         ok: false,
@@ -113,7 +120,13 @@ export async function handleWorkspacePut(
     return jsonNoStore({ ok: false, error: backendCheck.error }, 503);
   }
 
-  const ownerKey = resolveRequestOwnerKey(request, env, deps.nowSec);
+  const access = await resolveIdentity(request, env, deps.nowSec);
+  if (!access) return jsonNoStore({ ok: false, error: "Workspace access denied." }, 401);
+  const { ownerKey, identity } = access;
+  if (request.method !== "GET" && request.headers.get("X-Workspace") !== identity + "/" + ownerKey) {
+    return jsonNoStore({ ok: false, error: "Workspace changed." }, 409);
+  }
+  const expected = request.headers.get("If-Match");
 
   let rawText: string;
   try {
@@ -142,7 +155,9 @@ export async function handleWorkspacePut(
   }
 
   try {
+    if (!expected) return jsonNoStore({ ok: false, error: "Missing version." }, 428);
     const saved = await saveStoredWorkspace(ownerKey, ws, {
+      expected: expected === "new" ? null : expected,
       env,
       dbPath: deps.dbPath,
       fetchImpl: deps.fetchImpl,
@@ -154,6 +169,9 @@ export async function handleWorkspacePut(
       updatedAt: saved.updatedAt,
     });
   } catch (err) {
+    if (err instanceof Error && err.message === "Workspace conflict") {
+      return jsonNoStore({ ok: false, error: err.message }, 409);
+    }
     return jsonNoStore(
       {
         ok: false,
@@ -174,11 +192,19 @@ export async function handleWorkspaceDelete(
     return jsonNoStore({ ok: false, error: backendCheck.error }, 503);
   }
 
-  const ownerKey = resolveRequestOwnerKey(request, env, deps.nowSec);
+  const access = await resolveIdentity(request, env, deps.nowSec);
+  if (!access) return jsonNoStore({ ok: false, error: "Workspace access denied." }, 401);
+  const { ownerKey, identity } = access;
+  if (request.method !== "GET" && request.headers.get("X-Workspace") !== identity + "/" + ownerKey) {
+    return jsonNoStore({ ok: false, error: "Workspace changed." }, 409);
+  }
+  const expected = request.headers.get("If-Match");
 
   try {
     const empty = createEmptyWorkspace();
+    if (!expected) return jsonNoStore({ ok: false, error: "Missing version." }, 428);
     const saved = await saveStoredWorkspace(ownerKey, empty, {
+      expected: expected === "new" ? null : expected,
       env,
       dbPath: deps.dbPath,
       fetchImpl: deps.fetchImpl,
@@ -191,6 +217,9 @@ export async function handleWorkspaceDelete(
       workspace: saved.state,
     });
   } catch (err) {
+    if (err instanceof Error && err.message === "Workspace conflict") {
+      return jsonNoStore({ ok: false, error: err.message }, 409);
+    }
     return jsonNoStore(
       {
         ok: false,

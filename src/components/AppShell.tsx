@@ -23,6 +23,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     state,
     authSession,
     isLoading,
+    syncStatus, retrySync, discardDraft,
     storageError,
     corruptedRaw,
     dismissStorageError,
@@ -202,6 +203,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </header>
 
           <main id="main-content" className="content" tabIndex={-1}>
+            <div role="status" className="badge-row">
+              Workspace · {syncStatus}
+              {["Unsaved", "Unavailable"].includes(syncStatus) && (
+                <button className="btn btn-secondary" onClick={retrySync}>Retry sync</button>
+              )}
+              {syncStatus === "Conflict" && <>
+                Server version or account changed. Export this draft before reloading and reconciling edits.
+                <button className="btn btn-secondary" onClick={exportWorkspace}>Export draft</button>
+                <button className="btn btn-secondary" onClick={discardDraft}>Discard draft and reload</button>
+              </>}
+            </div>
             {storageError && (
               <div className="alert-banner alert-error" role="alert">
                 <div>
@@ -240,16 +252,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
             {isLoading ? (
               <section className="loading-panel" aria-live="polite" aria-busy="true">
-                <p>Loading your local career workspace...</p>
+                <p>{syncStatus === "Unavailable"
+                  ? "Workspace unavailable. Check your connection, login and owner access."
+                  : "Loading your career workspace..."}</p>
               </section>
             ) : (
-              children
+              <div inert={syncStatus === "Conflict"} style={{ display: "contents" }}>{children}</div>
             )}
           </main>
 
           <footer className="workspace-footer">
             <span>
-              OS Career v0.7.0 local workspace (trusted single-user device). Never store passwords,
+              OS Career v0.7.0 private workspace (trusted single-user device). Never store passwords,
               raw mail bodies, or private CV files here.
             </span>
           </footer>

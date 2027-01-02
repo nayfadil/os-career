@@ -112,11 +112,22 @@ export function saveSqliteWorkspace(
   ownerKey: string | null | undefined,
   rawState: Partial<WorkspaceState>,
   dbPath: string = resolveSqliteDbPath(),
-  nowIso: string = new Date().toISOString()
+  nowIso: string = new Date().toISOString(),
+  expected?: string | null
 ): { ownerKey: string; state: WorkspaceState; updatedAt: string } {
   const key = normalizeOwnerKey(ownerKey);
   const normalized = normalizeWorkspaceState(rawState);
   const db = getDatabase(dbPath);
+  if (expected !== undefined) {
+    if (expected && nowIso <= expected) nowIso = new Date(Date.parse(expected) + 1).toISOString();
+    const payload = JSON.stringify(normalized);
+    const result = expected === null
+      ? db.prepare("INSERT INTO workspaces (owner_key,schema_version,payload_json,updated_at) VALUES (?, 1, ?, ?) ON CONFLICT(owner_key) DO NOTHING").run(key, payload, nowIso)
+      : db.prepare("UPDATE workspaces SET payload_json=?, updated_at=? WHERE owner_key=? AND updated_at=?")
+          .run(payload, nowIso, key, expected);
+    if (!result.changes) throw new Error("Workspace conflict");
+    return { ownerKey: key, state: normalized, updatedAt: nowIso };
+  }
   const stmt = db.prepare(`
     INSERT INTO workspaces (owner_key, schema_version, payload_json, updated_at)
     VALUES (?, 1, ?, ?)

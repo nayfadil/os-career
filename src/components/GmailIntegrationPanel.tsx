@@ -34,10 +34,6 @@ export function GmailIntegrationPanel() {
   const {
     state,
     authSession,
-    pendingAccountLink,
-    exportGuestBackup,
-    linkGuestToAccount,
-    startEmptyAccountWorkspace,
     signOutGoogle,
     gmailAccessToken,
     gmailVerifiedEmail,
@@ -438,7 +434,7 @@ export function GmailIntegrationPanel() {
             <div>
               <strong>Google Account: {authSession.user?.email}</strong>
               <p className="small muted" style={{ marginTop: 4 }}>
-                Workspace storage is isolated to this account on this browser. Signing out clears in-memory Gmail tokens and returns to your separate local guest workspace.
+                Signing out clears in-memory Gmail tokens and reloads the authorized workspace.
               </p>
             </div>
             <button type="button" className="btn btn-secondary" onClick={signOutGoogle}>
@@ -446,29 +442,6 @@ export function GmailIntegrationPanel() {
             </button>
           </div>
 
-          {pendingAccountLink && (
-            <div className="alert-banner alert-warn" role="region" aria-label="First sign-in workspace choice">
-              <div>
-                <strong>Choose how to initialize your account workspace</strong>
-                <p className="small" style={{ marginTop: 4 }}>
-                  A local guest workspace ({pendingAccountLink.guestJobCount} jobs) already exists in this browser, while {pendingAccountLink.email} does not have an account workspace yet. Back up first if needed, then choose whether to copy your guest workspace or start empty.
-                </p>
-              </div>
-              <div className="badge-row" style={{ marginTop: 8 }}>
-                <button type="button" className="btn btn-secondary" onClick={exportGuestBackup}>
-                  1. Download guest backup
-                </button>
-                <button type="button" className="btn btn-primary" onClick={linkGuestToAccount}>
-                  Link existing guest workspace
-                </button>
-                <button type="button" className="btn btn-secondary" onClick={startEmptyAccountWorkspace}>
-                  Start empty account workspace
-                </button>
-              </div>
-            </div>
-          )}
-
-          {!pendingAccountLink && (
             <div
               style={{
                 padding: 14,
@@ -925,7 +898,7 @@ export function GmailIntegrationPanel() {
                 </div>
               )}
             </div>
-          )}
+
         </div>
       )}
     </section>

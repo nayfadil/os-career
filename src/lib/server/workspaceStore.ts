@@ -73,6 +73,7 @@ export interface StoredWorkspaceOptions {
   dbPath?: string;
   fetchImpl?: typeof fetch;
   nowIso?: string;
+  expected?: string | null;
 }
 
 export async function getStoredWorkspace(
@@ -121,13 +122,13 @@ export async function saveStoredWorkspace(
 
   if (resolved.backend === "supabase") {
     const cfg = getSupabaseServerConfig(env);
-    const saved = await saveSupabaseWorkspace(ownerKey, rawState, cfg, opts.fetchImpl, opts.nowIso);
+    const saved = await saveSupabaseWorkspace(ownerKey, rawState, cfg, opts.fetchImpl, opts.nowIso, opts.expected);
     return { backend: "supabase", ...saved };
   }
 
   const sqlite = await import("./sqliteStore.ts");
   const dbPath = opts.dbPath ?? sqlite.resolveSqliteDbPath(env);
-  const saved = sqlite.saveSqliteWorkspace(ownerKey, rawState, dbPath, opts.nowIso);
+  const saved = sqlite.saveSqliteWorkspace(ownerKey, rawState, dbPath, opts.nowIso, opts.expected);
   return { backend: "sqlite", ...saved };
 }
 

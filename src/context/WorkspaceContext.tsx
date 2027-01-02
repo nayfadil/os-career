@@ -38,12 +38,6 @@ import {
   undoApplicationEventInWorkspace,
 } from "@/lib/stageReducer";
 import {
-  clearPersistedWorkspace,
-  getStorageKeyForOwner,
-  hasStoredWorkspaceForOwner,
-  linkGuestWorkspaceToAccount,
-  loadWorkspace,
-  saveWorkspace,
   serializeWorkspaceBackup,
 } from "@/lib/storage";
 import {
@@ -95,12 +89,6 @@ export interface TrialBatchMetaInput {
   notes?: string;
 }
 
-export interface PendingAccountLink {
-  ownerKey: string;
-  email: string;
-  guestJobCount: number;
-}
-
 export interface AiServerStatus {
   aiEnabled: boolean;
   emailAnalysisEnabled: boolean;
@@ -120,10 +108,9 @@ interface WorkspaceContextValue {
   authSession: AuthSessionResponse;
   aiServerStatus: AiServerStatus;
   activeOwnerKey: string | null;
-  pendingAccountLink: PendingAccountLink | null;
-  exportGuestBackup: () => void;
-  linkGuestToAccount: () => { ok: boolean; error?: string };
-  startEmptyAccountWorkspace: () => void;
+  syncStatus: string;
+  retrySync: () => void;
+  discardDraft: () => void;
   signOutGoogle: () => Promise<void>;
   gmailAccessToken: string | null;
   gmailVerifiedEmail: string | null;
@@ -312,7 +299,7 @@ function clearTabGmailToken(ownerKey: string | null) {
 }
 
 export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
-  const [state, setState] = useState<WorkspaceState>(() => structuredClone(INITIAL_WORKSPACE));
+  const [state, setState] = useState<WorkspaceState>(createEmptyWorkspace);
   const [isLoading, setIsLoading] = useState(true);
   const [authSession, setAuthSession] = useState<AuthSessionResponse>(DEFAULT_AUTH_SESSION);
   const [aiServerStatus, setAiServerStatus] = useState<AiServerStatus>(DEFAULT_AI_STATUS);
@@ -320,7 +307,6 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     {}
   );
   const [activeOwnerKey, setActiveOwnerKey] = useState<string | null>(null);
-  const [pendingAccountLink, setPendingAccountLink] = useState<PendingAccountLink | null>(null);
   const [gmailAccessToken, setGmailAccessToken] = useState<string | null>(null);
   const [gmailVerifiedEmail, setGmailVerifiedEmail] = useState<string | null>(null);
   const [gmailAuthError, setGmailAuthError] = useState<string | null>(null);
@@ -329,37 +315,148 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [sessionGeneration, setSessionGeneration] = useState(0);
 
   const [storageError, setStorageError] = useState<string | null>(null);
-  const [corruptedRaw, setCorruptedRaw] = useState<string | null>(null);
+  const [corruptedRaw] = useState<string | null>(null);
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState("");
+  const notify = setToastMessage;
 
   const activeOwnerKeyRef = useRef<string | null>(null);
   const sessionGenRef = useRef(0);
   const gmailScanAbortRef = useRef<AbortController | null>(null);
-  const sqliteWriteQueueRef = useRef<Promise<void>>(Promise.resolve());
-  const lastSyncedUpdatedAtRef = useRef<string | null>(null);
+  const [syncStatus, setSyncStatus] = useState("Loading");
+  const current = useRef(state);
+  const binding = useRef("");
+  const version = useRef<string | null>(null);
+  const dirty = useRef(false);
+  const writing = useRef(false);
+  const readSequence = useRef(0);
+  const blocked = useRef(false);
 
-  const syncToSqlite = useCallback((nextState: WorkspaceState) => {
-    sqliteWriteQueueRef.current = sqliteWriteQueueRef.current
-      .then(async () => {
-        try {
-          const res = await fetch("/api/workspace", {
-            method: "PUT",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ workspace: nextState }),
-          });
-          if (res.ok) {
-            const data = (await res.json()) as { ok?: boolean; updatedAt?: string };
-            if (data.updatedAt) {
-              lastSyncedUpdatedAtRef.current = data.updatedAt;
-            }
-          }
-        } catch {
-          // Local storage cache remains intact if server is temporarily unreachable
+  const cacheDraft = useCallback(() => {
+    try {
+      const key = "career:draft:" + binding.current;
+      if (dirty.current) {
+        sessionStorage.setItem(key, JSON.stringify({ base: version.current, state: current.current }));
+      } else {
+        sessionStorage.removeItem(key);
+      }
+    } catch {
+      setStorageError("Tab backup unavailable. Export pending changes before leaving.");
+    }
+  }, []);
+
+  const flush = useCallback(async () => {
+    if (!dirty.current || writing.current || blocked.current || !binding.current) return;
+    const gen = sessionGenRef.current;
+    writing.current = true;
+    setSyncStatus("Saving");
+    try {
+      while (dirty.current && gen === sessionGenRef.current) {
+        const snapshot = current.current;
+        const response = await fetch("/api/workspace", {
+          method: "PUT",
+          signal: AbortSignal.timeout(20000),
+          headers: {
+            "Content-Type": "application/json",
+            "If-Match": version.current ?? "new",
+            "X-Workspace": binding.current,
+          },
+          body: JSON.stringify({ workspace: snapshot }),
+        });
+        if (gen !== sessionGenRef.current) return;
+        if (response.status === 401) {
+          binding.current = "";
+          window.location.reload();
+          return;
         }
-      })
-      .catch(() => undefined);
+        if (response.status === 409) {
+          blocked.current = true;
+          setSyncStatus("Conflict");
+          return;
+        }
+        const result = await response.json();
+        if (gen !== sessionGenRef.current) return;
+        if (!response.ok || !result.ok || !result.updatedAt) throw new Error();
+        version.current = result.updatedAt;
+        dirty.current = current.current !== snapshot;
+        cacheDraft();
+      }
+      if (gen === sessionGenRef.current) setSyncStatus("Synced");
+    } catch {
+      if (gen === sessionGenRef.current) setSyncStatus("Unsaved");
+    } finally {
+      writing.current = false;
+    }
+  }, [cacheDraft]);
+
+  const readWorkspace = useCallback(async (identity: string) => {
+    const seq = ++readSequence.current;
+    const gen = sessionGenRef.current;
+    const stale = () => seq !== readSequence.current || gen !== sessionGenRef.current;
+    try {
+      const res = await fetch("/api/workspace", { cache: "no-store", signal: AbortSignal.timeout(15000) });
+      if (stale()) return;
+      if (res.status === 401 && binding.current) {
+        binding.current = "";
+        window.location.reload();
+        return;
+      }
+      const data = await res.json();
+      if (stale()) return;
+      if (!res.ok || !data.ok) throw new Error();
+      const key = data.identity + "/" + data.ownerKey;
+      if (identity !== data.identity || (binding.current && binding.current !== key)) {
+        if (binding.current) {
+          binding.current = "";
+          window.location.reload();
+        }
+        else setSyncStatus("Unavailable");
+        return;
+      }
+      if (dirty.current) return;
+      if (!binding.current) {
+        let draft = null;
+        try {
+          draft = sessionStorage.getItem("career:draft:" + key);
+        } catch {
+          setStorageError("Tab backup unavailable. Export pending changes before leaving.");
+        }
+        if (draft) {
+          const parsed = JSON.parse(draft);
+          current.current = parsed.state;
+          version.current = parsed.base;
+          dirty.current = true;
+          blocked.current = parsed.base !== data.updatedAt;
+          setSyncStatus(blocked.current ? "Conflict" : "Unsaved");
+        }
+      }
+      if (!dirty.current) {
+        if (!binding.current || data.updatedAt !== version.current) {
+          current.current = data.workspace ?? createEmptyWorkspace();
+          version.current = data.updatedAt;
+        }
+        setSyncStatus("Synced");
+      }
+      binding.current = key;
+      setState(current.current);
+      setIsLoading(false);
+    } catch {
+      if (!stale() && !dirty.current) setSyncStatus("Unavailable");
+    }
+  }, []);
+
+  const retrySync = useCallback(() => {
+    if (!binding.current) window.location.reload();
+    else if (dirty.current) void flush();
+    else void readWorkspace(activeOwnerKeyRef.current ?? "admin");
+  }, [flush, readWorkspace]);
+
+  const discardDraft = useCallback(() => {
+    if (!blocked.current || !window.confirm("Discard this tab’s draft and load the server version?")) return;
+    dirty.current = false;
+    sessionStorage.removeItem("career:draft:" + binding.current);
+    window.location.reload();
   }, []);
 
   const refreshAiServerStatus = useCallback(async () => {
@@ -392,14 +489,14 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  // Load auth session and matching owner-scoped workspace from SQLite (with localStorage migration fallback)
+  // Bind the authenticated identity before accepting server state or a tab draft.
   useEffect(() => {
     let cancelled = false;
 
     async function bootstrap() {
       let nextSession: AuthSessionResponse = DEFAULT_AUTH_SESSION;
       try {
-        const res = await fetch("/api/auth/session", { cache: "no-store" });
+        const res = await fetch("/api/auth/session", { cache: "no-store", signal: AbortSignal.timeout(15000) });
         if (res.ok) {
           nextSession = (await res.json()) as AuthSessionResponse;
         }
@@ -426,74 +523,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
-      // 1. Try SQLite server store first so user & agent browsers share one source of truth
-      let sqliteLoaded: { exists: boolean; workspace: WorkspaceState | null; updatedAt: string | null } | null = null;
-      try {
-        const wsRes = await fetch("/api/workspace", { cache: "no-store" });
-        if (wsRes.ok) {
-          const wsJson = (await wsRes.json()) as {
-            ok?: boolean;
-            exists?: boolean;
-            workspace?: WorkspaceState | null;
-            updatedAt?: string | null;
-          };
-          if (wsJson.ok) {
-            sqliteLoaded = {
-              exists: Boolean(wsJson.exists),
-              workspace: wsJson.workspace ?? null,
-              updatedAt: wsJson.updatedAt ?? null,
-            };
-          }
-        }
-      } catch {
-        // Fall back to browser localStorage if server route is unavailable
-      }
-
-      if (cancelled) return;
-
-      if (sqliteLoaded?.exists && sqliteLoaded.workspace) {
-        lastSyncedUpdatedAtRef.current = sqliteLoaded.updatedAt;
-        setState(sqliteLoaded.workspace);
-        saveWorkspace(sqliteLoaded.workspace, undefined, ownerKey);
-        setStorageError(null);
-        setCorruptedRaw(null);
-        setPendingAccountLink(null);
-      } else if (ownerKey && nextSession.user) {
-        const accountExists = hasStoredWorkspaceForOwner(ownerKey);
-        const guestExists = hasStoredWorkspaceForOwner(null);
-
-        if (!accountExists && guestExists) {
-          const guestPreview = loadWorkspace(undefined, null);
-          setPendingAccountLink({
-            ownerKey,
-            email: nextSession.user.email,
-            guestJobCount: guestPreview.state.jobs.length,
-          });
-          setState(createEmptyWorkspace());
-          setStorageError(null);
-          setCorruptedRaw(null);
-        } else {
-          const loaded = loadWorkspace(undefined, ownerKey);
-          setState(loaded.state);
-          setStorageError(loaded.error);
-          setCorruptedRaw(loaded.corruptedRaw);
-          setPendingAccountLink(null);
-          if (loaded.exists && !loaded.error) {
-            syncToSqlite(loaded.state);
-          }
-        }
-      } else {
-        setPendingAccountLink(null);
-        const loaded = loadWorkspace(undefined, null);
-        setState(loaded.state);
-        setStorageError(loaded.error);
-        setCorruptedRaw(loaded.corruptedRaw);
-        if (loaded.exists && !loaded.error) {
-          syncToSqlite(loaded.state);
-        }
-      }
-
-      setIsLoading(false);
+      await readWorkspace(ownerKey ?? "admin");
     }
 
     bootstrap();
@@ -501,73 +531,28 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [refreshAiServerStatus, syncToSqlite]);
+  }, [refreshAiServerStatus, readWorkspace]);
 
-  // Live refresh from SQLite when tab regains focus/visibility (so agent browser edits appear immediately)
   useEffect(() => {
-    const syncFromServerIfNewer = async () => {
-      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
-      try {
-        const res = await fetch("/api/workspace", { cache: "no-store" });
-        if (!res.ok) return;
-        const data = (await res.json()) as {
-          ok?: boolean;
-          exists?: boolean;
-          updatedAt?: string | null;
-          workspace?: WorkspaceState | null;
-        };
-        if (
-          data.ok &&
-          data.exists &&
-          data.workspace &&
-          data.updatedAt &&
-          data.updatedAt !== lastSyncedUpdatedAtRef.current
-        ) {
-          lastSyncedUpdatedAtRef.current = data.updatedAt;
-          setState(data.workspace);
-          saveWorkspace(data.workspace, undefined, activeOwnerKeyRef.current);
-          setStorageError(null);
-        }
-      } catch {
-        // Ignore transient network errors on focus sync
-      }
+    const refresh = () => {
+      if (binding.current && !document.hidden) void readWorkspace(activeOwnerKeyRef.current ?? "admin");
     };
-
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") {
-        void syncFromServerIfNewer();
-      }
+    const warn = (event: BeforeUnloadEvent) => {
+      if (dirty.current && binding.current) event.preventDefault();
     };
-    const onFocus = () => {
-      void syncFromServerIfNewer();
-    };
-
-    window.addEventListener("focus", onFocus);
-    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("beforeunload", warn);
+    window.addEventListener("focus", refresh);
+    window.addEventListener("online", refresh);
+    window.addEventListener("pageshow", refresh);
+    document.addEventListener("visibilitychange", refresh);
     return () => {
-      window.removeEventListener("focus", onFocus);
-      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("beforeunload", warn);
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("online", refresh);
+      window.removeEventListener("pageshow", refresh);
+      document.removeEventListener("visibilitychange", refresh);
     };
-  }, []);
-
-  // Cross-tab storage guard for the currently active owner only
-  useEffect(() => {
-    const onStorage = (ev: StorageEvent) => {
-      const expectedKey = getStorageKeyForOwner(activeOwnerKeyRef.current);
-      if (ev.key !== expectedKey) return;
-      const reloaded = loadWorkspace(undefined, activeOwnerKeyRef.current);
-      setState(reloaded.state);
-      setStorageError(reloaded.error);
-      setCorruptedRaw(reloaded.corruptedRaw);
-      setSelectedJobId(null);
-    };
-    window.addEventListener("storage", onStorage);
-    return () => window.removeEventListener("storage", onStorage);
-  }, []);
-
-  const notify = useCallback((msg: string) => {
-    setToastMessage(msg);
-  }, []);
+  }, [readWorkspace]);
 
   useEffect(() => {
     if (!toastMessage) return;
@@ -582,68 +567,19 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
 
   const commit = useCallback(
     (updater: (prev: WorkspaceState) => WorkspaceState): boolean => {
-      let writeOk = true;
-      const owner = activeOwnerKeyRef.current;
-      let nextToSync: WorkspaceState | null = null;
-      setState((prev) => {
-        const next = updater(prev);
-        const err = saveWorkspace(next, undefined, owner);
-        if (err) {
-          setStorageError(err);
-          writeOk = false;
-          return prev;
-        }
-        setStorageError(null);
-        setCorruptedRaw(null);
-        nextToSync = next;
-        return next;
-      });
-      if (nextToSync) {
-        syncToSqlite(nextToSync);
-      }
-      return writeOk;
+      if (!binding.current || blocked.current) return false;
+      const next = updater(current.current);
+      if (next === current.current) return true;
+      ++readSequence.current;
+      current.current = next;
+      dirty.current = true;
+      cacheDraft();
+      setState(next);
+      void flush();
+      return true;
     },
-    [syncToSqlite]
+    [cacheDraft, flush]
   );
-
-  const exportGuestBackup = useCallback(() => {
-    const guest = loadWorkspace(undefined, null);
-    const json = serializeWorkspaceBackup(guest.state);
-    downloadJsonFile(json, `os-career-guest-backup-${localTodayIso}.json`);
-    notify("Guest workspace backup downloaded.");
-  }, [localTodayIso, notify]);
-
-  const linkGuestToAccount = useCallback((): { ok: boolean; error?: string } => {
-    const pending = pendingAccountLink;
-    if (!pending) return { ok: false, error: "No pending account link." };
-    const result = linkGuestWorkspaceToAccount(pending.ownerKey);
-    if (result.error || !result.state) {
-      setStorageError(result.error || "Could not link guest workspace.");
-      return { ok: false, error: result.error || "Could not link guest workspace." };
-    }
-    setState(result.state);
-    syncToSqlite(result.state);
-    setPendingAccountLink(null);
-    setStorageError(null);
-    notify("Existing local workspace copied to your Google account workspace.");
-    return { ok: true };
-  }, [notify, pendingAccountLink, syncToSqlite]);
-
-  const startEmptyAccountWorkspace = useCallback(() => {
-    const pending = pendingAccountLink;
-    if (!pending) return;
-    const empty = createEmptyWorkspace();
-    const err = saveWorkspace(empty, undefined, pending.ownerKey);
-    if (err) {
-      setStorageError(err);
-      return;
-    }
-    setState(empty);
-    syncToSqlite(empty);
-    setPendingAccountLink(null);
-    setStorageError(null);
-    notify("Started an empty workspace for this Google account. Your guest workspace remains untouched.");
-  }, [notify, pendingAccountLink, syncToSqlite]);
 
   const signOutGoogle = useCallback(async () => {
     // Abort any running Gmail scan and advance session generation immediately
@@ -662,7 +598,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     setGmailRevokeWarning(null);
     setEphemeralExcerpts({});
     setSelectedJobId(null);
-    setPendingAccountLink(null);
+    binding.current = "";
 
     if (tokenToRevoke) {
       await revokeGmailAccessToken(tokenToRevoke).catch(() => undefined);
@@ -683,12 +619,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       user: null,
     }));
 
-    const guest = loadWorkspace(undefined, null);
-    setState(guest.state);
-    setStorageError(guest.error);
-    setCorruptedRaw(guest.corruptedRaw);
-    notify("Signed out. Switched back to your local guest workspace.");
-  }, [gmailAccessToken, notify]);
+    window.location.reload();
+  }, [gmailAccessToken]);
 
   const connectGmail = useCallback(async (): Promise<boolean> => {
     if (!authSession.authenticated || !authSession.user) {
@@ -1209,8 +1141,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       }));
       notify(
         meaningfulScoringChange
-          ? `Profile saved (revision ${state.profile.revision + 1}). Existing scored jobs marked stale.`
-          : "Profile preferences saved."
+          ? `Profile updated (revision ${state.profile.revision + 1}). Existing scored jobs marked stale.`
+          : "Profile preferences updated."
       );
       return { changed: true };
     },
@@ -1221,7 +1153,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     (item: Omit<EvidenceItem, "id" | "verifiedAt">) => {
       const nextItem: EvidenceItem = {
         ...item,
-        id: `ev-${Date.now()}`,
+        id: `ev-${crypto.randomUUID()}`,
         verifiedAt: localTodayIso,
         mock: false,
       };
@@ -1415,22 +1347,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   );
 
   const clearWorkspace = useCallback(() => {
-    const res = clearPersistedWorkspace(undefined, activeOwnerKeyRef.current);
-    setState(res.state);
-    syncToSqlite(res.state);
-    setSelectedJobId(null);
-    setCorruptedRaw(null);
-    if (res.error) {
-      setStorageError(res.error);
-    } else {
-      setStorageError(null);
-      notify(
-        activeOwnerKeyRef.current
-          ? "Account workspace cleared. Guest workspace remains separate."
-          : "Workspace cleared. Legacy demo keys removed."
-      );
-    }
-  }, [notify, syncToSqlite]);
+    if (commit(() => createEmptyWorkspace())) setSelectedJobId(null);
+  }, [commit]);
 
   const resetDemoWorkspace = useCallback(() => {
     commit(() => structuredClone(INITIAL_WORKSPACE));
@@ -1530,10 +1448,9 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       authSession,
       aiServerStatus,
       activeOwnerKey,
-      pendingAccountLink,
-      exportGuestBackup,
-      linkGuestToAccount,
-      startEmptyAccountWorkspace,
+      syncStatus,
+      retrySync,
+      discardDraft,
       signOutGoogle,
       gmailAccessToken,
       gmailVerifiedEmail,
@@ -1602,10 +1519,9 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       authSession,
       aiServerStatus,
       activeOwnerKey,
-      pendingAccountLink,
-      exportGuestBackup,
-      linkGuestToAccount,
-      startEmptyAccountWorkspace,
+      syncStatus,
+      retrySync,
+      discardDraft,
       signOutGoogle,
       gmailAccessToken,
       gmailVerifiedEmail,

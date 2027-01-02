@@ -1,3 +1,4 @@
+import { adminEnv, adminRequest } from "./workspaceFixture.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -62,8 +63,8 @@ test("workspaceRouteHandler: agent PUT is immediately readable by user browser G
   const dbPath = makeTempDbPath("api-sync");
   try {
     // 1. Initial GET returns exists: false
-    const get0 = await handleWorkspaceGet(new Request("http://localhost:3000/api/workspace"), {
-      dbPath,
+    const get0 = await handleWorkspaceGet(await adminRequest(), {
+      dbPath, env: adminEnv,
     });
     assert.equal(get0.status, 200);
     const body0 = (await get0.json()) as { exists: boolean; workspace: unknown };
@@ -72,12 +73,12 @@ test("workspaceRouteHandler: agent PUT is immediately readable by user browser G
 
     // 2. Reject invalid payload
     const badPut = await handleWorkspacePut(
-      new Request("http://localhost:3000/api/workspace", {
+      await adminRequest({
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ workspace: { invalid: true } }),
       }),
-      { dbPath }
+      { dbPath, env: adminEnv }
     );
     assert.equal(badPut.status, 400);
 
@@ -96,21 +97,22 @@ test("workspaceRouteHandler: agent PUT is immediately readable by user browser G
     ];
 
     const putRes = await handleWorkspacePut(
-      new Request("http://localhost:3000/api/workspace", {
+      await adminRequest({
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ workspace: ws }),
       }),
-      { dbPath }
+      { dbPath, env: adminEnv }
     );
     assert.equal(putRes.status, 200);
 
     // 4. Separate user browser reads via GET and immediately sees the agent-imported job
-    const get1 = await handleWorkspaceGet(new Request("http://localhost:3000/api/workspace"), {
-      dbPath,
+    const get1 = await handleWorkspaceGet(await adminRequest(), {
+      dbPath, env: adminEnv,
     });
     assert.equal(get1.status, 200);
     const body1 = (await get1.json()) as {
+      updatedAt: string;
       exists: boolean;
       workspace: { jobs: Array<{ id: string; title: string }> };
     };
@@ -120,12 +122,12 @@ test("workspaceRouteHandler: agent PUT is immediately readable by user browser G
 
     // 5. DELETE resets workspace cleanly
     const delRes = await handleWorkspaceDelete(
-      new Request("http://localhost:3000/api/workspace", { method: "DELETE" }),
-      { dbPath }
+      await adminRequest({ method: "DELETE" }, body1.updatedAt),
+      { dbPath, env: adminEnv }
     );
     assert.equal(delRes.status, 200);
-    const get2 = await handleWorkspaceGet(new Request("http://localhost:3000/api/workspace"), {
-      dbPath,
+    const get2 = await handleWorkspaceGet(await adminRequest(), {
+      dbPath, env: adminEnv,
     });
     const body2 = (await get2.json()) as { workspace: { jobs: unknown[]; cleared: boolean } };
     assert.equal(body2.workspace.jobs.length, 0);
@@ -140,6 +142,8 @@ test("workspaceRouteHandler: scopes SQLite row to authenticated Google OIDC owne
   const dbPath = makeTempDbPath("oidc-scope");
   const secret = "test-secret-for-sqlite-oidc-scope-32-chars-minimum";
   const env = {
+    STATIC_AUTH_ENABLED: "false",
+    WORKSPACE_GOOGLE_OWNER_KEY: computeAccountOwnerKey("https://accounts.google.com", "sub-sqlite-1"),
     NEXT_PUBLIC_ENABLE_GOOGLE_AUTH: "true",
     NEXT_PUBLIC_GOOGLE_CLIENT_ID: "12345.apps.googleusercontent.com",
     GOOGLE_CLIENT_ID: "12345.apps.googleusercontent.com",
@@ -173,6 +177,7 @@ test("workspaceRouteHandler: scopes SQLite row to authenticated Google OIDC owne
       new Request("http://localhost:3000/api/workspace", {
         method: "PUT",
         headers: {
+          "X-Workspace": ownerKey + "/" + ownerKey, "If-Match": "new",
           "Content-Type": "application/json",
           Cookie: `${SESSION_COOKIE_NAME}=${cookieVal}`,
         },
@@ -188,8 +193,7 @@ test("workspaceRouteHandler: scopes SQLite row to authenticated Google OIDC owne
       env,
       nowSec,
     });
-    const guestBody = (await guestGet.json()) as { exists: boolean };
-    assert.equal(guestBody.exists, false);
+    assert.equal(guestGet.status, 401);
 
     // Authenticated GET sees its own data
     const authGet = await handleWorkspaceGet(
