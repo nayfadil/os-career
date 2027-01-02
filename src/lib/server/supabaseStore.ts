@@ -235,77 +235,6 @@ export function mapWorkspaceToNormalizedRows(
   };
 }
 
-async function replaceOwnerTableRows(
-  table: string,
-  ownerKey: string,
-  rows: Record<string, unknown>[],
-  config: SupabaseServerConfig,
-  fetchImpl: typeof fetch
-): Promise<void> {
-  const delUrl = new URL(`${config.url}/rest/v1/${table}`);
-  delUrl.searchParams.set("owner_key", `eq.${ownerKey}`);
-  const delRes = await fetchImpl(delUrl.toString(), {
-    method: "DELETE",
-    headers: buildHeaders(config),
-  });
-  // If migration 0002 has not been applied yet, PostgREST returns 404; skip gracefully.
-  if (delRes.status === 404) return;
-  if (!delRes.ok) {
-    throw new Error(`Supabase sync DELETE on ${table} failed (HTTP ${delRes.status}).`);
-  }
-
-  if (rows.length === 0) return;
-
-  const insertUrl = new URL(`${config.url}/rest/v1/${table}`);
-  insertUrl.searchParams.set("on_conflict", "owner_key,id");
-  const insRes = await fetchImpl(insertUrl.toString(), {
-    method: "POST",
-    headers: buildHeaders(config, {
-      "Content-Type": "application/json",
-      Prefer: "resolution=merge-duplicates",
-    }),
-    body: JSON.stringify(rows),
-  });
-  if (insRes.status === 404) return;
-  if (!insRes.ok) {
-    throw new Error(`Supabase sync UPSERT on ${table} failed (HTTP ${insRes.status}).`);
-  }
-}
-
-async function syncNormalizedTables(
-  ownerKey: string,
-  state: WorkspaceState,
-  nowIso: string,
-  config: SupabaseServerConfig,
-  fetchImpl: typeof fetch
-): Promise<void> {
-  const mapped = mapWorkspaceToNormalizedRows(ownerKey, state, nowIso);
-
-  // Upsert profile row first; if migration 0002 is not applied yet (404), exit cleanly.
-  const profUrl = new URL(`${config.url}/rest/v1/${SUPABASE_PROFILES_TABLE}`);
-  profUrl.searchParams.set("on_conflict", "owner_key");
-  const profRes = await fetchImpl(profUrl.toString(), {
-    method: "POST",
-    headers: buildHeaders(config, {
-      "Content-Type": "application/json",
-      Prefer: "resolution=merge-duplicates",
-    }),
-    body: JSON.stringify(mapped.profileRow),
-  });
-  if (profRes.status === 404) return;
-  if (!profRes.ok) {
-    throw new Error(`Supabase sync UPSERT on ${SUPABASE_PROFILES_TABLE} failed (HTTP ${profRes.status}).`);
-  }
-
-  await Promise.all([
-    replaceOwnerTableRows(SUPABASE_EVIDENCE_TABLE, ownerKey, mapped.evidenceRows, config, fetchImpl),
-    replaceOwnerTableRows(SUPABASE_JOBS_TABLE, ownerKey, mapped.jobRows, config, fetchImpl),
-    replaceOwnerTableRows(SUPABASE_APP_EVENTS_TABLE, ownerKey, mapped.appEventRows, config, fetchImpl),
-    replaceOwnerTableRows(SUPABASE_TIME_LOGS_TABLE, ownerKey, mapped.timeLogRows, config, fetchImpl),
-    replaceOwnerTableRows(SUPABASE_TRIAL_BATCHES_TABLE, ownerKey, mapped.trialBatchRows, config, fetchImpl),
-  ]);
-}
-
 /**
  * Fetches an owner-scoped workspace from Supabase Postgres via PostgREST.
  * Runs server-side only using SUPABASE_SERVICE_ROLE_KEY.
@@ -367,7 +296,8 @@ export async function saveSupabaseWorkspace(
   rawState: Partial<WorkspaceState>,
   config: SupabaseServerConfig = getSupabaseServerConfig(),
   fetchImpl: typeof fetch = fetch,
-  nowIso: string = new Date().toISOString()
+  nowIso: string = new Date().toISOString(),
+  expected: string | null = null
 ): Promise<{ ownerKey: string; state: WorkspaceState; updatedAt: string }> {
   if (!config.configured) {
     throw new Error(
@@ -378,41 +308,19 @@ export async function saveSupabaseWorkspace(
 
   const key = normalizeOwnerKey(ownerKey);
   const normalized = normalizeWorkspaceState(rawState);
-  const endpoint = new URL(`${config.url}/rest/v1/${SUPABASE_WORKSPACES_TABLE}`);
-  endpoint.searchParams.set("on_conflict", "owner_key");
-
-  const response = await fetchImpl(endpoint.toString(), {
+  const response = await fetchImpl(config.url + "/rest/v1/rpc/save_career_workspace", {
     method: "POST",
-    headers: buildHeaders(config, {
-      "Content-Type": "application/json",
-      Prefer: "resolution=merge-duplicates,return=representation",
-    }),
+    headers: buildHeaders(config, { "Content-Type": "application/json" }),
     body: JSON.stringify({
-      owner_key: key,
-      schema_version: 1,
-      payload: normalized,
-      updated_at: nowIso,
+      p_owner: key, p_expected: expected, p_payload: normalized,
+      p_rows: mapWorkspaceToNormalizedRows(key, normalized, nowIso),
     }),
   });
-
-  if (!response.ok) {
-    const errText = await response.text().catch(() => "");
-    throw new Error(`Supabase UPSERT failed (HTTP ${response.status}): ${errText.slice(0, 200)}`);
-  }
-
-  const rows = (await response.json().catch(() => [])) as SupabaseWorkspaceRow[];
-  const returnedUpdatedAt =
-    Array.isArray(rows) && typeof rows[0]?.updated_at === "string"
-      ? rows[0].updated_at
-      : nowIso;
-
-  await syncNormalizedTables(key, normalized, returnedUpdatedAt, config, fetchImpl);
-
-  return {
-    ownerKey: key,
-    state: normalized,
-    updatedAt: returnedUpdatedAt,
-  };
+  if (!response.ok) throw new Error("Workspace transaction failed");
+  const updatedAt = await response.json();
+  if (updatedAt === null) throw new Error("Workspace conflict");
+  if (typeof updatedAt !== "string") throw new Error("Missing workspace version");
+  return { ownerKey: key, state: normalized, updatedAt };
 }
 
 /**

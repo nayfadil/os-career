@@ -49,6 +49,8 @@ export default function ProfilePage() {
     timeZone: state.profile.timeZone || "Asia/Kuala_Lumpur",
   });
 
+  const [editing, setEditing] = useState(false);
+  const [editBase, setEditBase] = useState(state.profile);
   const [evCategory, setEvCategory] = useState<EvidenceItem["category"]>("Technical");
   const [evTitle, setEvTitle] = useState("");
   const [evDetail, setEvDetail] = useState("");
@@ -58,6 +60,8 @@ export default function ProfilePage() {
   const [includeCompensation, setIncludeCompensation] = useState(true);
 
   useEffect(() => {
+    if (editing) return;
+    setEditBase(state.profile);
     setForm({
       name: state.profile.name,
       title: state.profile.title,
@@ -68,13 +72,15 @@ export default function ProfilePage() {
       notes: state.profile.notes,
       timeZone: state.profile.timeZone || "Asia/Kuala_Lumpur",
     });
-  }, [state.profile]);
+  }, [state.profile, editing]);
 
   const completeness = useMemo(() => getProfileCompleteness(state.profile), [state.profile]);
 
   const handleSaveProfile = (ev: React.FormEvent) => {
     ev.preventDefault();
+    if (editing && editBase !== state.profile) return;
     saveProfile(form);
+    setEditing(false);
   };
 
   const handleAddEvidence = (ev: React.FormEvent) => {
@@ -204,10 +210,16 @@ export default function ProfilePage() {
             <span className="status-badge">Revision {state.profile.revision}</span>
           </div>
           <p className="small muted" style={{ marginTop: 4, marginBottom: 18 }}>
-            Stored locally in this browser. Do not paste private resumes, government IDs, or credentials here.
+            Check the workspace sync status before leaving. Do not paste private resumes, government IDs, or credentials here.
           </p>
 
-          <form onSubmit={handleSaveProfile} className="form-grid">
+          {editing && editBase !== state.profile && (
+            <div role="alert">
+              Profile changed during editing. Copy your edits before loading the latest fields.
+              <button type="button" onClick={() => setEditing(false)}>Load latest fields</button>
+            </div>
+          )}
+          <form onChange={() => setEditing(true)} onSubmit={handleSaveProfile} className="form-grid">
             <div className="field-group">
               <label htmlFor="prof-name">Name</label>
               <input

@@ -1,3 +1,4 @@
+import { adminEnv, adminRequest } from "./workspaceFixture.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -74,6 +75,13 @@ test("supabaseStore: sb_secret_ sends ONLY apikey header (never Authorization Be
     // Per Supabase API Keys spec, sb_secret_ keys are NOT JWTs and must NOT be sent on Authorization: Bearer
     assert.equal(headers.Authorization, undefined);
 
+    if (table === "save_career_workspace") {
+      const { p_owner, p_payload, p_expected, p_rows } = JSON.parse(String(init?.body));
+      const updated_at = p_rows.profileRow.updated_at;
+      assert.equal(p_expected, (rows.get(p_owner) as { updated_at: string } | undefined)?.updated_at ?? null);
+      rows.set(p_owner, { owner_key: p_owner, schema_version: 1, payload: p_payload, updated_at });
+      return Response.json(updated_at);
+    }
     if (table !== "os_career_workspaces") {
       if (method === "DELETE") return new Response(null, { status: 204 });
       if (method === "POST") return new Response(JSON.stringify([]), { status: 201 });
@@ -85,17 +93,7 @@ test("supabaseStore: sb_secret_ sends ONLY apikey header (never Authorization Be
       const row = rows.get(eqOwner);
       return new Response(JSON.stringify(row ? [row] : []), { status: 200 });
     }
-    if (method === "POST") {
-      assert.equal(url.searchParams.get("on_conflict"), "owner_key");
-      const body = JSON.parse(String(init?.body)) as {
-        owner_key: string;
-        schema_version: number;
-        payload: unknown;
-        updated_at: string;
-      };
-      rows.set(body.owner_key, body);
-      return new Response(JSON.stringify([body]), { status: 201 });
-    }
+
     if (method === "DELETE") {
       const eqOwner = (url.searchParams.get("owner_key") ?? "").replace(/^eq\./, "");
       rows.delete(eqOwner);
@@ -131,7 +129,7 @@ test("supabaseStore: sb_secret_ sends ONLY apikey header (never Authorization Be
 
 test("workspaceRouteHandler routes through Supabase when configured and returns 503 on Vercel without Supabase", async () => {
   // Vercel without Supabase -> 503
-  const missingResp = await handleWorkspaceGet(new Request("http://localhost:3000/api/workspace"), {
+  const missingResp = await handleWorkspaceGet(await adminRequest(), {
     env: { VERCEL: "1" },
   });
   assert.equal(missingResp.status, 503);
@@ -142,6 +140,13 @@ test("workspaceRouteHandler routes through Supabase when configured and returns 
     const url = new URL(String(input));
     const table = url.pathname.split("/").pop() ?? "";
     const method = (init?.method ?? "GET").toUpperCase();
+    if (table === "save_career_workspace") {
+      const { p_owner, p_payload, p_expected, p_rows } = JSON.parse(String(init?.body));
+      const updated_at = p_rows.profileRow.updated_at;
+      assert.equal(p_expected, (rows.get(p_owner) as { updated_at: string } | undefined)?.updated_at ?? null);
+      rows.set(p_owner, { owner_key: p_owner, schema_version: 1, payload: p_payload, updated_at });
+      return Response.json(updated_at);
+    }
     if (table !== "os_career_workspaces") {
       if (method === "DELETE") return new Response(null, { status: 204 });
       if (method === "POST") return new Response(JSON.stringify([]), { status: 201 });
@@ -152,11 +157,7 @@ test("workspaceRouteHandler routes through Supabase when configured and returns 
       const row = rows.get(owner);
       return new Response(JSON.stringify(row ? [row] : []), { status: 200 });
     }
-    if (method === "POST") {
-      const body = JSON.parse(String(init?.body)) as { owner_key: string };
-      rows.set(body.owner_key, body);
-      return new Response(JSON.stringify([body]), { status: 201 });
-    }
+
     return new Response(null, { status: 204 });
   }) as typeof fetch;
 
@@ -164,22 +165,23 @@ test("workspaceRouteHandler routes through Supabase when configured and returns 
   ws.profile.name = "Vercel User";
 
   const putRes = await handleWorkspacePut(
-    new Request("http://localhost:3000/api/workspace", {
+    await adminRequest({
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ workspace: ws }),
     }),
-    { env: { ...MOCK_SUPA_ENV, VERCEL: "1" }, fetchImpl: mockFetch }
+    { env: { ...MOCK_SUPA_ENV, ...adminEnv, VERCEL: "1" }, fetchImpl: mockFetch }
   );
   assert.equal(putRes.status, 200);
   const putBody = (await putRes.json()) as { backend: string };
   assert.equal(putBody.backend, "supabase");
 
-  const getRes = await handleWorkspaceGet(new Request("http://localhost:3000/api/workspace"), {
-    env: { ...MOCK_SUPA_ENV, VERCEL: "1" },
+  const getRes = await handleWorkspaceGet(await adminRequest(), {
+    env: { ...MOCK_SUPA_ENV, ...adminEnv, VERCEL: "1" },
     fetchImpl: mockFetch,
   });
   const getBody = (await getRes.json()) as {
+    updatedAt: string;
     backend: string;
     exists: boolean;
     workspace: { profile: { name: string } };
@@ -189,8 +191,8 @@ test("workspaceRouteHandler routes through Supabase when configured and returns 
   assert.equal(getBody.workspace.profile.name, "Vercel User");
 
   const delRes = await handleWorkspaceDelete(
-    new Request("http://localhost:3000/api/workspace", { method: "DELETE" }),
-    { env: { ...MOCK_SUPA_ENV, VERCEL: "1" }, fetchImpl: mockFetch }
+    await adminRequest({ method: "DELETE" }, getBody.updatedAt),
+    { env: { ...MOCK_SUPA_ENV, ...adminEnv, VERCEL: "1" }, fetchImpl: mockFetch }
   );
   assert.equal(delRes.status, 200);
 });
@@ -213,19 +215,14 @@ test("normalized migration 0002 exists and saveSupabaseWorkspace syncs profiles,
     assert.ok(sql.includes(`public.${table}`), `Missing table ${table} in migration 0002`);
   }
 
-  const touchedTables = new Set<string>();
   const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
-    const url = new URL(String(input));
-    const table = url.pathname.split("/").pop() ?? "";
-    const method = (init?.method ?? "GET").toUpperCase();
-    if (method === "POST") {
-      touchedTables.add(table);
-      return new Response(JSON.stringify([{ updated_at: "2026-12-31T05:00:00Z" }]), { status: 201 });
+    assert.ok(String(input).endsWith("/rpc/save_career_workspace"));
+    const { p_rows, p_payload } = JSON.parse(String(init?.body));
+    assert.equal(p_rows.profileRow.name, p_payload.profile.name);
+    for (const key of ["evidenceRows", "jobRows", "appEventRows", "timeLogRows", "trialBatchRows"]) {
+      assert.equal(p_rows[key][0].owner_key, "guest");
     }
-    if (method === "DELETE") {
-      return new Response(null, { status: 204 });
-    }
-    return new Response("[]", { status: 200 });
+    return Response.json(p_rows.profileRow.updated_at);
   }) as typeof fetch;
 
   const ws = structuredClone(INITIAL_WORKSPACE);
@@ -270,16 +267,4 @@ test("normalized migration 0002 exists and saveSupabaseWorkspace syncs profiles,
   const cfg = getSupabaseServerConfig(MOCK_SUPA_ENV);
   await saveSupabaseWorkspace("guest", ws, cfg, mockFetch, "2026-12-31T05:00:00Z");
 
-  for (const expectedTable of [
-    "os_career_workspaces",
-    "os_career_profiles",
-    "os_career_evidence_items",
-    "os_career_jobs",
-    "os_career_application_events",
-    "os_career_review_time_logs",
-    "os_career_trial_batches",
-  ]) {
-    assert.equal(touchedTables.has(expectedTable), true, `Expected sync to ${expectedTable}`);
-  }
 });
-
