@@ -126,6 +126,8 @@ export function normalizeJob(raw: Partial<JobOpportunity>, idx: number): JobOppo
     recommendation: typeof raw.recommendation === "string" ? raw.recommendation : "",
     requirements: Array.isArray(raw.requirements) ? raw.requirements : [],
     analysisHistory,
+    fitKey: typeof raw.fitKey === "string" ? raw.fitKey : undefined,
+    fitAt: typeof raw.fitAt === "string" ? raw.fitAt : undefined,
     stage,
     stageHistory:
       Array.isArray(raw.stageHistory) && raw.stageHistory.length > 0

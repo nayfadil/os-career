@@ -46,7 +46,7 @@ export interface WorkspaceRouteDeps {
 }
 
 // A Google cookie (even expired) must never fall back to Admin.
-async function resolveIdentity(request: Request, env: Record<string, string | undefined>,
+export async function resolveIdentity(request: Request, env: Record<string, string | undefined>,
   nowSec = Math.floor(Date.now() / 1000)) {
   const cookies = request.headers.get("cookie");
   const admin = getStaticAuthConfig(env);
@@ -65,7 +65,7 @@ async function resolveIdentity(request: Request, env: Record<string, string | un
   if (!cfg.enabled) return null;
   const session = unsealEncryptedPayload<SealedSessionData>(google, cfg.sessionSecret);
   if (!session?.user?.ownerKey || !(session.expiresAt > nowSec) || session.user.ownerKey !== allowed) return null;
-  return { ownerKey: canonical ? ownerKey : allowed, identity: allowed };
+  return { ownerKey: canonical ? ownerKey : allowed, identity: allowed, email: session.user.email };
 }
 
 export async function handleWorkspaceGet(
@@ -93,6 +93,7 @@ export async function handleWorkspaceGet(
       exists: record.exists,
       ownerKey: record.ownerKey,
       identity,
+      shared: Boolean(env.WORKSPACE_CANONICAL),
       updatedAt: record.updatedAt,
       workspace: record.state,
     });

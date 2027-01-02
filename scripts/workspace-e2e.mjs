@@ -19,6 +19,11 @@ const owner = computeAccountOwnerKey(issuer, "owner");
 const db = join(mkdtempSync(join(tmpdir(), "career-")), "fixture.sqlite");
 const fixture = createEmptyWorkspace();
 fixture.jobs = [{ ...INITIAL_WORKSPACE.jobs[0], id: "stable-job" }];
+fixture.jobs[0].stage = "applied";
+fixture.applicationEvents = [{
+  id: "receipt", messageDigest: "synthetic", jobId: "stable-job", kind: "SUBMITTED",
+  proposedStage: "applied", disposition: "conflict", roleLabel: "more success", companyLabel: "Fixture",
+}];
 saveSqliteWorkspace("guest", fixture, db);
 saveSqliteWorkspace(owner, { ...fixture, jobs: [] }, db);
 closeSqliteDbForTests(db);
@@ -142,6 +147,61 @@ try {
   await status(a, "Unavailable");
   assert.equal(await a.locator(".evidence-item").count(), 0);
   console.log("PASS account switch");
+
+  const radar = await makePage("owner");
+  await radar.goto(url + "/applications");
+  await status(radar);
+  assert.equal(await radar.getByRole("button",{name:"Already applied"}).isEnabled(), false);
+  assert.equal(await radar.getByText("more success",{exact:true}).count(),0);
+  await radar.getByRole("tab",{name:"Controls"}).click();
+  await radar.getByText("Shared Admin and Google owner workspace").waitFor();
+  await radar.getByRole("checkbox",{name:/I have verified/}).check();
+  await status(radar);
+  await radar.getByRole("checkbox",{name:/Enable manual/}).check();
+  await status(radar);
+  const admin = await makePage();
+  await admin.goto(url + "/applications");
+  await admin.getByRole("tab",{name:"Controls"}).click();
+  await admin.getByText(/Workspace permission · Enabled/).waitFor();
+  await admin.getByText(/Current session · Sign in with Google/).waitFor();
+  console.log("PASS receipt guard and permission readback in Admin");
+
+  const seed = await (await radar.request.get(url+"/api/workspace")).json();
+  seed.workspace.jobs.push({...fixture.jobs[0],id:"new",title:"Backend Developer",stage:"discovered",
+    mock:false,score:null,quality:"full",analysisHistory:[],summary:"Build production systems in Java and Kafka. Own delivery, maintenance and support of high scale distributed data systems and cloud infrastructure."});
+  const put = await radar.request.put(url+"/api/workspace",{
+    headers:{"X-Workspace":owner+"/guest","If-Match":seed.updatedAt},data:{workspace:seed.workspace}});
+  assert.equal(put.status(),200);
+  let calls = 0;
+  await radar.route("**/api/ai/status", route => route.fulfill({json:{fitEnabled:true}}));
+  await radar.route("**/api/ai/job-fit", route => {
+    const {key,id} = route.request().postDataJSON();
+    assert.equal(id,"new");
+    calls++;
+    return route.fulfill({json:{key,used:calls,limit:10,result:{score:75,coverage:100,requirements:[],recommendation:"Synthetic"}}});
+  });
+  await radar.goto(url + "/opportunities?view=all");
+  await status(radar);
+  const batch = radar.getByRole("button",{name:"Analyze all ready jobs"});
+  assert.equal(await batch.isEnabled(),false);
+  await radar.getByLabel(/Allow this tab/).check();
+  await batch.click();
+  await radar.getByText(/1.requests today|1\/10 requests today/).first().waitFor();
+  await status(radar);
+  assert.equal((await read(admin)).jobs.find(j=>j.id==="new").score,75);
+  await radar.getByRole("button",{name:/Auto-match existing/}).click();
+  await radar.getByRole("link",{name:"Career Profile"}).click();
+  await add(radar,"New skill");
+  await radar.getByRole("link",{name:"Opportunity Radar"}).click();
+  await radar.getByText(/2\/10 requests today/).first().waitFor();
+  await status(radar);
+  await radar.reload();
+  await status(radar);
+  const saved = (await read(radar)).jobs.find(j=>j.id==="new");
+  assert.equal(saved.analysisHistory.at(-1).score,75);
+  assert.equal(saved.stage,"discovered");
+  assert.equal(calls,2);
+  console.log("PASS consent, batch score, auto reassessment, history and reload with synthetic AI");
 } finally {
   await browser?.close();
   server.kill();

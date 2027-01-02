@@ -19,7 +19,7 @@ const SIGNATURE_CUTOFF_PATTERNS = [
  * phone numbers, OAuth/Bearer/API tokens, and attachment references before
  * showing the outbound preview or transmitting to the server.
  */
-export function sanitizeExcerptForAi(rawText: string): SanitizedExcerptResult {
+export function sanitizeExcerptForAi(rawText: string, limit = MAX_AI_EXCERPT_LENGTH): SanitizedExcerptResult {
   const removedPatterns: string[] = [];
   let text = (rawText || "").replace(/\r\n/g, "\n");
 
@@ -82,12 +82,12 @@ export function sanitizeExcerptForAi(rawText: string): SanitizedExcerptResult {
 
   // Collapse whitespace and enforce bounded length
   text = text.replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim();
-  if (text.length > MAX_AI_EXCERPT_LENGTH) {
-    text = text.slice(0, MAX_AI_EXCERPT_LENGTH).trim();
-    removedPatterns.push("truncated to 1200 chars");
+  if (text.length > limit) {
+    text = text.slice(0, limit).trim();
+    removedPatterns.push(`truncated to ${limit} chars`);
   }
 
-  const blockedReasons = detectResidualSensitiveContent(text);
+  const blockedReasons = detectResidualSensitiveContent(text, limit);
   return {
     excerpt: text,
     removedPatterns,
@@ -100,14 +100,14 @@ export function sanitizeExcerptForAi(rawText: string): SanitizedExcerptResult {
  * Server-side and client-side residual sensitive content check.
  * Blocks transmission if any unredacted credential, token, URL, email, or phone remains.
  */
-export function detectResidualSensitiveContent(text: string): string[] {
+export function detectResidualSensitiveContent(text: string, limit = MAX_AI_EXCERPT_LENGTH): string[] {
   const reasons: string[] = [];
   if (!text || !text.trim()) {
     reasons.push("Excerpt is empty after redaction.");
     return reasons;
   }
-  if (text.length > MAX_AI_EXCERPT_LENGTH) {
-    reasons.push(`Excerpt exceeds maximum length of ${MAX_AI_EXCERPT_LENGTH} characters.`);
+  if (text.length > limit) {
+    reasons.push(`Excerpt exceeds maximum length of ${limit} characters.`);
   }
   if (
     /\b(?:Bearer\s+[A-Za-z0-9._\-~+/]+=*|ya29\.[A-Za-z0-9._\-]+|eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}|sk-[A-Za-z0-9_\-]{16,}|ghp_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_\-]{20,})\b/.test(

@@ -1,5 +1,6 @@
 "use client";
 
+import { useFit } from "./useFit";
 import React, {
   createContext,
   useCallback,
@@ -90,6 +91,7 @@ export interface TrialBatchMetaInput {
 }
 
 export interface AiServerStatus {
+  fitEnabled?: boolean;
   aiEnabled: boolean;
   emailAnalysisEnabled: boolean;
   configured: boolean;
@@ -108,6 +110,8 @@ interface WorkspaceContextValue {
   authSession: AuthSessionResponse;
   aiServerStatus: AiServerStatus;
   activeOwnerKey: string | null;
+  fit: ReturnType<typeof useFit>;
+  shared: boolean;
   syncStatus: string;
   retrySync: () => void;
   discardDraft: () => void;
@@ -172,6 +176,7 @@ interface WorkspaceContextValue {
   removeJob: (id: string) => void;
   updateJobStage: (id: string, nextStage: ApplicationStage, note?: string) => void;
   toggleShortlist: (id: string) => void;
+  updateDescription: (id: string, summary: string) => void;
   updateJobNotes: (id: string, notes: string) => void;
   updateJobFollowUp: (id: string, followUp: string) => void;
   setJobFeedback: (
@@ -324,6 +329,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const activeOwnerKeyRef = useRef<string | null>(null);
   const sessionGenRef = useRef(0);
   const gmailScanAbortRef = useRef<AbortController | null>(null);
+  const [shared, setShared] = useState(false);
   const [syncStatus, setSyncStatus] = useState("Loading");
   const current = useRef(state);
   const binding = useRef("");
@@ -438,6 +444,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         }
         setSyncStatus("Synced");
       }
+      setShared(data.shared === true);
       binding.current = key;
       setState(current.current);
       setIsLoading(false);
@@ -583,6 +590,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
 
   const signOutGoogle = useCallback(async () => {
     // Abort any running Gmail scan and advance session generation immediately
+    setSyncStatus("Loading");
     sessionGenRef.current += 1;
     setSessionGeneration(sessionGenRef.current);
     if (gmailScanAbortRef.current) {
@@ -1040,6 +1048,12 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     [notify, state.jobs, updateJobStage]
   );
 
+  const updateDescription = useCallback((id: string, summary: string) => {
+    if (summary.trim().length < 120) return;
+    commit(prev => ({ ...prev, jobs: prev.jobs.map(j => j.id === id && j.summary !== summary.trim()
+      ? { ...j, summary: summary.trim(), quality: "full", stale: true } : j) }));
+  }, [commit]);
+
   const updateJobNotes = useCallback(
     (id: string, notes: string) => {
       commit((prev) => ({
@@ -1441,6 +1455,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     [state.profile.evidenceItems, state.profile.sampleConfirmed]
   );
 
+  const fit = useFit(state, syncStatus === "Synced", activeOwnerKey, current, version, commit);
+
   const value = useMemo<WorkspaceContextValue>(
     () => ({
       state,
@@ -1448,6 +1464,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       authSession,
       aiServerStatus,
       activeOwnerKey,
+      shared,
+      fit,
       syncStatus,
       retrySync,
       discardDraft,
@@ -1491,6 +1509,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       removeJob,
       updateJobStage,
       toggleShortlist,
+      updateDescription,
       updateJobNotes,
       updateJobFollowUp,
       setJobFeedback,
@@ -1519,6 +1538,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       authSession,
       aiServerStatus,
       activeOwnerKey,
+      shared,
+      fit,
       syncStatus,
       retrySync,
       discardDraft,
@@ -1557,6 +1578,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       removeJob,
       updateJobStage,
       toggleShortlist,
+      updateDescription,
       updateJobNotes,
       updateJobFollowUp,
       setJobFeedback,

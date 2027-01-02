@@ -28,6 +28,7 @@ export async function GET() {
   // Never expose API keys, endpoints, or internal headers to the browser
   return NextResponse.json(
     {
+      fitEnabled: aiCfg.aiEnabled && aiCfg.configured && process.env.AI_JOB_FIT_ENABLED === "true",
       aiEnabled: aiCfg.aiEnabled,
       emailAnalysisEnabled: aiCfg.emailAnalysisEnabled,
       configured: aiCfg.configured,

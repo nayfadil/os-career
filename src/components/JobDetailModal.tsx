@@ -29,6 +29,7 @@ export function JobDetailModal() {
     closeJobDetail,
     updateJobStage,
     toggleShortlist,
+    updateDescription,
     updateJobNotes,
     updateJobFollowUp,
     setJobFeedback,
@@ -233,9 +234,10 @@ export function JobDetailModal() {
             <p className="small" style={{ color: "var(--ink)" }}>
               <strong>Role alignment:</strong> {roleInfo.reason}
             </p>
+            {job.fitAt && <p className="small">AI match · {new Date(job.fitAt).toLocaleString()} · Full matches count 1, partial matches ½. Coverage excludes unknowns.</p>}
             <p className="assessment-note">
               {job.stale
-                ? `Profile is now revision ${state.profile.revision}. Re-analyze with Heca or confirm that this analysis was already run on Profile revision ${state.profile.revision}.`
+                ? `Profile is now revision ${state.profile.revision}. Re-analyze in Radar or confirm that this analysis was already run on Profile revision ${state.profile.revision}.`
                 : job.recommendation || "No external analysis imported yet."}
             </p>
             {isProvisional && !job.profileRevision && (
@@ -286,6 +288,17 @@ export function JobDetailModal() {
             </div>
             <p className="body-copy">{job.summary || "No job description imported."}</p>
 
+            <details key={job.id + job.summary}>
+              <summary>Update full job description for matching</summary>
+              <form onSubmit={e => {
+                e.preventDefault();
+                updateDescription(job.id, String(new FormData(e.currentTarget).get("description")));
+              }}>
+                <textarea aria-label="Full job description" name="description" rows={6} required
+                  minLength={120} maxLength={8000} defaultValue={job.summary} />
+                <button className="btn btn-secondary" type="submit">Save full description</button>
+              </form>
+            </details>
             {showHecaPreview && (
               <div className="panel panel-pad" style={{ background: "var(--canvas)" }}>
                 <p className="small muted" style={{ marginBottom: 8 }}>

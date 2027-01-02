@@ -79,7 +79,7 @@ function normalizeOwnerKey(ownerKey: string | null | undefined): string {
  *   (NOT on `Authorization: Bearer`).
  * - Legacy JWT service_role keys include both `apikey` and `Authorization: Bearer`.
  */
-function buildHeaders(config: SupabaseServerConfig, extra: Record<string, string> = {}): HeadersInit {
+export function buildHeaders(config: SupabaseServerConfig, extra: Record<string, string> = {}): HeadersInit {
   const headers: Record<string, string> = {
     apikey: config.secretKey,
     Accept: "application/json",
