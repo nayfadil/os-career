@@ -59,6 +59,8 @@ export interface AnalysisSnapshot {
 }
 
 export interface JobOpportunity {
+  fitKey?: string;
+  fitAt?: string;
   id: string;
   title: string;
   company: string;

@@ -9,6 +9,9 @@ import { ALL_STAGES, stageLabel } from "@/lib/jobService";
 import { DEFAULT_APPLICATION_SETTINGS } from "@/lib/seedData";
 import type { ApplicationEvent, ApplicationStage, JobOpportunity } from "@/types/career";
 
+import { cleanRole } from "@/lib/applicationEvents";
+import { isStageAtOrPastApplied } from "@/lib/applicationMatcher";
+
 type InboxTab = "pending" | "applied" | "archive" | "settings";
 
 function methodLabel(method: ApplicationEvent["method"]): string {
@@ -26,6 +29,9 @@ export function ApplicationInboxPanel() {
   const {
     state,
     authSession,
+    shared,
+    syncStatus,
+    fit,
     aiServerStatus,
     ephemeralExcerpts,
     sessionGeneration,
@@ -76,13 +82,12 @@ export function ApplicationInboxPanel() {
     return map;
   }, [state.jobs]);
 
-  const canUseAi =
-    authSession.authenticated &&
-    aiServerStatus.aiEnabled &&
-    aiServerStatus.emailAnalysisEnabled &&
-    aiServerStatus.configured &&
-    settings.aiPolicyReviewed &&
-    settings.aiConsentGranted;
+  const aiReason = !authSession.authenticated ? "Sign in with Google in Sources"
+    : !aiServerStatus.aiEnabled || !aiServerStatus.emailAnalysisEnabled || !aiServerStatus.configured ? "Server unavailable"
+    : !settings.aiPolicyReviewed || !settings.aiConsentGranted ? "Review permissions in Controls"
+    : syncStatus !== "Synced" ? "Waiting for workspace sync" : "";
+
+  const canUseAi = !aiReason;
 
   const getSelectedJobId = (ev: ApplicationEvent): string => {
     if (jobSelectionByEvent[ev.id] !== undefined) return jobSelectionByEvent[ev.id];
@@ -99,7 +104,7 @@ export function ApplicationInboxPanel() {
 
   const openCreateMinimalForm = (ev: ApplicationEvent) => {
     setCreateFormEventId(ev.id);
-    setCreateTitle(ev.roleLabel === "Unresolved role" ? "" : ev.roleLabel);
+    setCreateTitle(ev.roleLabel === "Unresolved role" ? "" : cleanRole(ev.roleLabel));
     setCreateCompany(ev.companyLabel === "Unresolved employer" ? "" : ev.companyLabel);
     setCreateLocation("");
     setCreateError(null);
@@ -208,6 +213,7 @@ export function ApplicationInboxPanel() {
 
   const handleRollbackAutomation = () => {
     aiAbortRef.current?.abort();
+    fit.change("off");
     setAiPreviewEventId(null);
     updateApplicationSettings({
       autoApplyVerifiedReceipts: false,
@@ -233,6 +239,12 @@ export function ApplicationInboxPanel() {
           const selectedJobId = getSelectedJobId(ev);
           const matchedJob = selectedJobId ? jobsById.get(selectedJobId) ?? null : null;
           const selectedStage = getSelectedStage(ev);
+          const duplicateStage = matchedJob && ev.kind === "SUBMITTED" && selectedStage === "applied" && isStageAtOrPastApplied(matchedJob.stage);
+          const role = (ev.jobId && jobsById.get(ev.jobId)?.title) || cleanRole(ev.roleLabel) || "Unresolved role";
+          const similar = !ev.jobId && ev.companyLabel !== "Unresolved employer" && items.some(other =>
+            other.id !== ev.id && !other.jobId && other.companyLabel === ev.companyLabel && other.kind === ev.kind &&
+            cleanRole(other.roleLabel) === cleanRole(ev.roleLabel) &&
+            Math.abs(Date.parse(other.sourceTimestamp) - Date.parse(ev.sourceTimestamp)) < 86400000);
           const isPending = ev.disposition === "pending" || ev.disposition === "conflict";
           const isApplied = ev.disposition === "confirmed" || ev.disposition === "auto_applied";
           const sanitizedPreview =
@@ -249,7 +261,7 @@ export function ApplicationInboxPanel() {
                 display: "grid",
                 gap: 10,
               }}
-              aria-label={`Inbox event: ${ev.roleLabel} at ${ev.companyLabel}`}
+              aria-label={`Inbox event: ${role} at ${ev.companyLabel}`}
             >
               <div className="badge-row" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
                 <div className="badge-row" style={{ flexWrap: "wrap" }}>
@@ -274,13 +286,14 @@ export function ApplicationInboxPanel() {
               </div>
 
               <div>
-                <strong>{ev.roleLabel}</strong>{" "}
+                <strong>{role}</strong>{" "}
                 <span className="muted">at {ev.companyLabel}</span>
+                {similar && <p className="small">Possible duplicate within 24 hours. Compare the messages before linking.</p>}
                 <p className="small muted" style={{ marginTop: 4 }}>
                   <strong>Current stage:</strong>{" "}
                   {matchedJob ? stageLabel(matchedJob.stage) : "Unmatched"} ·{" "}
                   <strong>Proposed action:</strong>{" "}
-                  {ev.kind === "VIEWED" || ev.kind === "CV_DOWNLOADED"
+                  {duplicateStage ? "Already recorded. Keep current stage." : ev.kind === "VIEWED" || ev.kind === "CV_DOWNLOADED"
                     ? "Log activity only (no stage change)"
                     : ev.proposedStage
                     ? `Move to ${stageLabel(ev.proposedStage)}`
@@ -343,7 +356,7 @@ export function ApplicationInboxPanel() {
                     <button
                       type="button"
                       className="btn btn-primary"
-                      disabled={!selectedJobId}
+                      disabled={!selectedJobId || Boolean(duplicateStage)}
                       onClick={() => {
                         const targetStage =
                           selectedStage === "__activity__" || !selectedStage
@@ -352,7 +365,7 @@ export function ApplicationInboxPanel() {
                         confirmApplicationEvent(ev.id, selectedJobId, targetStage);
                       }}
                     >
-                      Confirm
+                      {duplicateStage ? "Already applied" : "Confirm"}
                     </button>
                     <button
                       type="button"
@@ -382,7 +395,7 @@ export function ApplicationInboxPanel() {
                       </button>
                     ) : (
                       <span className="small muted">
-                        DeepSeek AI off (select stage manually)
+                        DeepSeek · {aiReason}
                       </span>
                     )}
                   </>
@@ -668,10 +681,13 @@ export function ApplicationInboxPanel() {
 
           <div style={{ display: "grid", gap: 6 }}>
             <strong>2. Optional DeepSeek AI Suggestions (Off by default)</strong>
+            <p>{shared ? "Shared Admin and Google owner workspace" : "Separate Admin and Google workspaces. Permissions may differ."}</p>
+            <p>Workspace permission · {settings.aiConsentGranted ? "Enabled" : "Off"} · {syncStatus}</p>
+            <p>Current session · {aiReason || "Ready for manual analysis"}</p>
             <p className="small muted">
               Server status:{" "}
               {aiServerStatus.aiEnabled && aiServerStatus.emailAnalysisEnabled && aiServerStatus.configured
-                ? `Configured (${aiServerStatus.remainingToday ?? aiServerStatus.dailyRequestLimit}/${aiServerStatus.dailyRequestLimit} remaining today)`
+                ? aiServerStatus.remainingToday === null ? "Configured · quota unavailable" : `Configured (${aiServerStatus.remainingToday}/${aiServerStatus.dailyRequestLimit} remaining today)`
                 : "Disabled or unconfigured on server (manual review active)"}
             </p>
             <label style={{ display: "flex", gap: 8, alignItems: "center" }}>

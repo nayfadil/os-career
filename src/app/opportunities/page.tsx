@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
+import { FitPanel } from "@/components/FitPanel";
 import Link from "next/link";
 import { useWorkspace } from "@/context/WorkspaceContext";
 import {
@@ -153,6 +154,7 @@ export default function OpportunitiesPage() {
         </Link>
       </div>
 
+      <FitPanel />
       {!selection.profileConfigured && (
         <div className="alert-banner alert-warn" role="status">
           <div>

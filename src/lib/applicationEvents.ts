@@ -363,7 +363,12 @@ function detectSubmissionTemplate(
   return null;
 }
 
-function extractRoleAndCompany(subject: string, primaryText: string): {
+export function cleanRole(value: string) {
+  const role = value.trim().replace(/^(?:(?:thank you for )?submitting your application for (?:the position of )?|(?:the )?position of )/i, "").trim();
+  return /^(?:more success|your interest in a role|a role|this role|the position|your application)$/i.test(role) ? "" : role;
+}
+
+export function extractRoleAndCompany(subject: string, primaryText: string): {
   roleLabel: string;
   companyLabel: string;
 } {
@@ -397,6 +402,7 @@ function extractRoleAndCompany(subject: string, primaryText: string): {
     companyLabel = forRole[2].trim();
   }
 
+  roleLabel = cleanRole(roleLabel);
   if (!roleLabel) {
     // Check first short non-greeting line of primary body
     const lines = primaryText
@@ -414,7 +420,7 @@ function extractRoleAndCompany(subject: string, primaryText: string): {
   }
 
   return {
-    roleLabel: (roleLabel || "Unresolved role").slice(0, 140),
+    roleLabel: (cleanRole(roleLabel) || "Unresolved role").slice(0, 140),
     companyLabel: (companyLabel || "Unresolved employer").slice(0, 120),
   };
 }

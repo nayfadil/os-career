@@ -851,7 +851,7 @@ export function candidatesToSchemaVersion1Json(candidates: GmailExtractedCandida
         profileRevision: null,
         summary: c.summary,
         requirements: [],
-        recommendation: "Imported from Gmail alert (unassessed). Use Copy for Heca for full analysis.",
+        recommendation: "Imported from Gmail alert (unassessed). Add the full job description in Radar for matching.",
         mock: false,
       })),
     },

@@ -122,6 +122,7 @@ export function decisionBandLabel(band: DecisionBand, stale?: boolean): string {
 
 export function formatScoreMeta(job: JobOpportunity): string {
   if (job.stale) return "Score stale";
+  if (job.fitKey && job.score === null) return "Insufficient data";
   if (job.score === null) return "Unassessed";
   const cov = job.coverage !== null ? ` (${job.coverage}% evidence)` : "";
   return `${job.score}/100${cov}`;
@@ -914,6 +915,13 @@ export function applyImportPreview(
           qualityRank[current.quality] > qualityRank[incoming.quality] ||
           (current.summary.length > incoming.summary.length && incoming.requirements.length === 0));
 
+      if (incoming.score === null && current.fitKey && qualityRank[incoming.quality] >= qualityRank[current.quality] &&
+          incoming.summary.length >= 120 && incoming.summary.length >= current.summary.length) {
+        nextJobs[idx] = { ...current, importedAt: nowIso, quality: incoming.quality,
+          summary: incoming.summary, stale: current.stale || current.summary !== incoming.summary };
+        updated += 1;
+        continue;
+      }
       if (isWeakerUnassessedReimport) {
         nextJobs[idx] = {
           ...current,
